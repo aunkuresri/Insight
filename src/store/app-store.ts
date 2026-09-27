@@ -224,7 +224,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       crimeFilters = { ...crimeFilters, unit: null };
     }
     const map = getMapController();
-    if (map) await map.applyFilters(filters);
+    if (map) await map.applyFilters(filters, crimeFilters.unit);
     set({ filters, crimeFilters, selectionName: null, selectionGeometry: null, selectionInfo: null });
     await get().refreshFilterOptions();
     await get().refreshAnalytics();
@@ -234,9 +234,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     let filters = get().filters;
     if (key === "unit") {
       filters = { ...filters, district: null, upazila: null, union: null };
-      const map = getMapController();
-      if (map) await map.applyFilters(filters);
     }
+    const map = getMapController();
+    if (map) await map.applyFilters(filters, crimeFilters.unit);
     set({ crimeFilters, filters, selectionName: null, selectionGeometry: null, selectionInfo: null });
     await get().refreshFilterOptions();
     await get().refreshAnalytics();
@@ -246,7 +246,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const crimeFilters = emptyCrimeFilters();
     const map = getMapController();
     if (map) {
-      await map.applyFilters(filters);
+      await map.applyFilters(filters, null);
       await map.resetExtent();
     }
     set({ filters, crimeFilters, selectionName: null, selectionGeometry: null, selectionInfo: null });
