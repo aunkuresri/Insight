@@ -42,6 +42,8 @@ type EsriWebMap = {
   load: () => Promise<unknown>;
   allLayers: { toArray: () => EsriLayer[] };
   layers: { toArray: () => EsriLayer[] };
+  /** Standalone hosted tables (CSV / table items) — not in allLayers. */
+  tables?: { toArray: () => EsriLayer[] };
   destroy?: () => void;
 };
 
@@ -462,13 +464,42 @@ export class MapController {
     return this.webmap.allLayers.toArray().filter((layer) => layer.type === "feature");
   }
 
+  /** Geometry feature layers + standalone tables (hosted CSV tables live here). */
+  allDataLayers(): EsriLayer[] {
+    if (!this.webmap) return [];
+    const byId = new Map<string, EsriLayer>();
+    for (const layer of this.webmap.allLayers.toArray()) {
+      if (layer.type === "feature" || layer.type === "table") {
+        byId.set(layer.id || layer.title || String(byId.size), layer);
+      }
+    }
+    try {
+      const tables = this.webmap.tables?.toArray?.() ?? [];
+      for (const layer of tables) {
+        byId.set(layer.id || layer.title || String(byId.size), layer);
+      }
+    } catch {
+      /* tables collection optional */
+    }
+    return Array.from(byId.values());
+  }
+
   findLayer(title: string): EsriLayer | null {
     const wanted = title.trim().toLowerCase();
-    const norm = (s: string) => s.trim().toLowerCase().replace(/[\s_\-]+/g, "");
+    const norm = (s: string) =>
+      s
+        .trim()
+        .toLowerCase()
+        .replace(/\.csv$/i, "")
+        .replace(/[\s_\-]+/g, "");
     const wantedNorm = norm(wanted);
-    const layers = this.featureLayers();
+    const layers = this.allDataLayers();
     const exact = layers.find((layer) => (layer.title || "").trim().toLowerCase() === wanted);
     if (exact) return exact;
+    // with/without .csv
+    const alt = wanted.endsWith(".csv") ? wanted.slice(0, -4) : `${wanted}.csv`;
+    const altHit = layers.find((layer) => (layer.title || "").trim().toLowerCase() === alt);
+    if (altHit) return altHit;
     const byNorm = layers.find((layer) => norm(layer.title || "") === wantedNorm);
     if (byNorm) return byNorm;
     const soft = layers.find((layer) => {
