@@ -9,8 +9,7 @@ type LocationFiltersProps = {
 
 type CrimeFilterKey = "unit" | "year" | "month";
 
-const CRIME_FILTER_META: Array<{ id: CrimeFilterKey; label: string; allLabel: string }> = [
-  { id: "unit", label: "Unit", allLabel: "All units" },
+const YEAR_MONTH_META: Array<{ id: "year" | "month"; label: string; allLabel: string }> = [
   { id: "year", label: "Year", allLabel: "All years" },
   { id: "month", label: "Month", allLabel: "All months" },
 ];
@@ -66,161 +65,170 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
     return crimeFilterOptions.months ?? [];
   };
 
+  const renderAdminDd = (level: (typeof ADMIN_LEVELS)[number]) => {
+    const parentReady = !level.parentId || Boolean(filters[level.parentId]);
+    const disabled = !mapReady || !parentReady;
+    const value = filters[level.id] ?? "";
+    const list = options[level.id] ?? [];
+    const isOpen = openId === level.id;
+    const isActive = Boolean(value);
+    const allLabel =
+      level.id === "division"
+        ? "All divisions"
+        : parentReady
+          ? `All ${level.label.toLowerCase()}s`
+          : `Select ${ADMIN_LEVELS.find((l) => l.id === level.parentId)?.label ?? "parent"} first`;
+
+    return (
+      <div
+        key={level.id}
+        className={`header-filter-dd${isOpen ? " is-open" : ""}${isActive ? " is-active" : ""}`}
+      >
+        <button
+          type="button"
+          className="header-filter-dd-btn"
+          disabled={disabled}
+          aria-expanded={isOpen}
+          aria-haspopup="listbox"
+          title={isActive ? value : level.label}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (disabled) return;
+            setOpenId((cur) => (cur === level.id ? null : level.id));
+          }}
+        >
+          <span className="header-filter-dd-label">{level.label}</span>
+          {isActive ? (
+            <span className="header-filter-dot" aria-label={`Selected: ${value}`} />
+          ) : null}
+          <calcite-icon icon={isOpen ? "chevron-up" : "chevron-down"} scale="s" />
+        </button>
+        {isOpen ? (
+          <ul
+            className="header-filter-dd-menu"
+            role="listbox"
+            aria-label={level.label}
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <li role="option" aria-selected={!value}>
+              <button
+                type="button"
+                className={`header-filter-dd-option${!value ? " is-active" : ""}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  selectValue(level.id as AdminLevelId, null);
+                }}
+              >
+                {allLabel}
+              </button>
+            </li>
+            {list.map((name) => (
+              <li key={name} role="option" aria-selected={value === name}>
+                <button
+                  type="button"
+                  className={`header-filter-dd-option${value === name ? " is-active" : ""}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    selectValue(level.id as AdminLevelId, name);
+                  }}
+                >
+                  {name}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    );
+  };
+
+  const renderCrimeDd = (
+    meta: { id: CrimeFilterKey; label: string; allLabel: string },
+  ) => {
+    const value = crimeFilters[meta.id] ?? "";
+    const list = crimeList(meta.id);
+    const isOpen = openId === meta.id;
+    const isActive = Boolean(value);
+    const disabled = !mapReady;
+    return (
+      <div
+        key={meta.id}
+        className={`header-filter-dd${isOpen ? " is-open" : ""}${isActive ? " is-active" : ""}`}
+      >
+        <button
+          type="button"
+          className="header-filter-dd-btn"
+          disabled={disabled}
+          aria-expanded={isOpen}
+          aria-haspopup="listbox"
+          title={isActive ? value : meta.label}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (disabled) return;
+            setOpenId((cur) => (cur === meta.id ? null : meta.id));
+          }}
+        >
+          <span className="header-filter-dd-label">{meta.label}</span>
+          {isActive ? (
+            <span className="header-filter-dot" aria-label={`Selected: ${value}`} />
+          ) : null}
+          <calcite-icon icon={isOpen ? "chevron-up" : "chevron-down"} scale="s" />
+        </button>
+        {isOpen ? (
+          <ul
+            className="header-filter-dd-menu"
+            role="listbox"
+            aria-label={meta.label}
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <li role="option" aria-selected={!value}>
+              <button
+                type="button"
+                className={`header-filter-dd-option${!value ? " is-active" : ""}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  selectCrime(meta.id, null);
+                }}
+              >
+                {meta.allLabel}
+              </button>
+            </li>
+            {list.map((name) => (
+              <li key={name} role="option" aria-selected={value === name}>
+                <button
+                  type="button"
+                  className={`header-filter-dd-option${value === name ? " is-active" : ""}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    selectCrime(meta.id, name);
+                  }}
+                >
+                  {name}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    );
+  };
+
+  const division = ADMIN_LEVELS.find((l) => l.id === "division")!;
+  const restAdmin = ADMIN_LEVELS.filter((l) => l.id !== "division");
+
   if (variant === "header") {
     return (
       <div className="header-filters" role="group" aria-label="Location filters" ref={rootRef}>
-        {ADMIN_LEVELS.map((level) => {
-          const parentReady = !level.parentId || Boolean(filters[level.parentId]);
-          const disabled = !mapReady || !parentReady;
-          const value = filters[level.id] ?? "";
-          const list = options[level.id] ?? [];
-          const isOpen = openId === level.id;
-          const isActive = Boolean(value);
-          const allLabel =
-            level.id === "division"
-              ? "All divisions"
-              : parentReady
-                ? `All ${level.label.toLowerCase()}s`
-                : `Select ${ADMIN_LEVELS.find((l) => l.id === level.parentId)?.label ?? "parent"} first`;
-
-          return (
-            <div
-              key={level.id}
-              className={`header-filter-dd${isOpen ? " is-open" : ""}${isActive ? " is-active" : ""}`}
-            >
-              <button
-                type="button"
-                className="header-filter-dd-btn"
-                disabled={disabled}
-                aria-expanded={isOpen}
-                aria-haspopup="listbox"
-                title={isActive ? value : level.label}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (disabled) return;
-                  setOpenId((cur) => (cur === level.id ? null : level.id));
-                }}
-              >
-                <span className="header-filter-dd-label">{level.label}</span>
-                {isActive ? (
-                  <span className="header-filter-dot" aria-label={`Selected: ${value}`} />
-                ) : null}
-                <calcite-icon icon={isOpen ? "chevron-up" : "chevron-down"} scale="s" />
-              </button>
-              {isOpen ? (
-                <ul
-                  className="header-filter-dd-menu"
-                  role="listbox"
-                  aria-label={level.label}
-                  onClick={(e) => e.stopPropagation()}
-                  onMouseDown={(e) => e.stopPropagation()}
-                >
-                  <li role="option" aria-selected={!value}>
-                    <button
-                      type="button"
-                      className={`header-filter-dd-option${!value ? " is-active" : ""}`}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        selectValue(level.id as AdminLevelId, null);
-                      }}
-                    >
-                      {allLabel}
-                    </button>
-                  </li>
-                  {list.map((name) => (
-                    <li key={name} role="option" aria-selected={value === name}>
-                      <button
-                        type="button"
-                        className={`header-filter-dd-option${value === name ? " is-active" : ""}`}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          selectValue(level.id as AdminLevelId, name);
-                        }}
-                      >
-                        {name}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
-          );
-        })}
-
-        {CRIME_FILTER_META.map((meta) => {
-          const value = crimeFilters[meta.id] ?? "";
-          const list = crimeList(meta.id);
-          const isOpen = openId === meta.id;
-          const isActive = Boolean(value);
-          const disabled = !mapReady;
-          return (
-            <div
-              key={meta.id}
-              className={`header-filter-dd${isOpen ? " is-open" : ""}${isActive ? " is-active" : ""}`}
-            >
-              <button
-                type="button"
-                className="header-filter-dd-btn"
-                disabled={disabled}
-                aria-expanded={isOpen}
-                aria-haspopup="listbox"
-                title={isActive ? value : meta.label}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (disabled) return;
-                  setOpenId((cur) => (cur === meta.id ? null : meta.id));
-                }}
-              >
-                <span className="header-filter-dd-label">{meta.label}</span>
-                {isActive ? (
-                  <span className="header-filter-dot" aria-label={`Selected: ${value}`} />
-                ) : null}
-                <calcite-icon icon={isOpen ? "chevron-up" : "chevron-down"} scale="s" />
-              </button>
-              {isOpen ? (
-                <ul
-                  className="header-filter-dd-menu"
-                  role="listbox"
-                  aria-label={meta.label}
-                  onClick={(e) => e.stopPropagation()}
-                  onMouseDown={(e) => e.stopPropagation()}
-                >
-                  <li role="option" aria-selected={!value}>
-                    <button
-                      type="button"
-                      className={`header-filter-dd-option${!value ? " is-active" : ""}`}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        selectCrime(meta.id, null);
-                      }}
-                    >
-                      {meta.allLabel}
-                    </button>
-                  </li>
-                  {list.map((name) => (
-                    <li key={name} role="option" aria-selected={value === name}>
-                      <button
-                        type="button"
-                        className={`header-filter-dd-option${value === name ? " is-active" : ""}`}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          selectCrime(meta.id, name);
-                        }}
-                      >
-                        {name}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
-          );
-        })}
-
+        {renderAdminDd(division)}
+        {renderCrimeDd({ id: "unit", label: "Unit", allLabel: "All units" })}
+        {restAdmin.map((level) => renderAdminDd(level))}
+        {YEAR_MONTH_META.map((meta) => renderCrimeDd(meta))}
         {hasFilter ? (
           <button
             type="button"
@@ -243,7 +251,43 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
 
   return (
     <section className="filter-stack">
-      {ADMIN_LEVELS.map((level) => {
+      <label className="field">
+        <span className="field-label-bold">{division.label}</span>
+        <select
+          value={filters.division ?? ""}
+          disabled={!mapReady}
+          onChange={(event) => {
+            const next = event.target.value || null;
+            void setFilter("division", next);
+          }}
+        >
+          <option value="">All divisions</option>
+          {(options.division ?? []).map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="field">
+        <span className="field-label-bold">Unit</span>
+        <select
+          value={crimeFilters.unit ?? ""}
+          disabled={!mapReady}
+          onChange={(event) => {
+            const next = event.target.value || null;
+            void setCrimeFilter("unit", next);
+          }}
+        >
+          <option value="">All units</option>
+          {(crimeFilterOptions.units ?? []).map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {restAdmin.map((level) => {
         const parentReady = !level.parentId || Boolean(filters[level.parentId]);
         const disabled = !mapReady || !parentReady;
         const value = filters[level.id] ?? "";
@@ -260,11 +304,9 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
               }}
             >
               <option value="">
-                {level.id === "division"
-                  ? "All divisions"
-                  : parentReady
-                    ? `All ${level.label.toLowerCase()}s`
-                    : `Select ${ADMIN_LEVELS.find((l) => l.id === level.parentId)?.label ?? "parent"} first`}
+                {parentReady
+                  ? `All ${level.label.toLowerCase()}s`
+                  : `Select ${ADMIN_LEVELS.find((l) => l.id === level.parentId)?.label ?? "parent"} first`}
               </option>
               {list.map((name) => (
                 <option key={name} value={name}>
@@ -275,7 +317,7 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
           </label>
         );
       })}
-      {CRIME_FILTER_META.map((meta) => {
+      {YEAR_MONTH_META.map((meta) => {
         const value = crimeFilters[meta.id] ?? "";
         const list = crimeList(meta.id);
         return (
