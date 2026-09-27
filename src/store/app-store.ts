@@ -730,6 +730,23 @@ export const useAppStore = create<AppState>((set, get) => ({
         } catch {
           geoUnits = null;
         }
+        // Include admin name + Unit so materialize can key uniqueValue by nameField.
+        const nameKey =
+          resolveFieldName(map.schemaOf(layer), levelForLayer.nameField) ??
+          levelForLayer.nameField;
+        const joinOutFields = [
+          ...new Set([
+            ...queryFields,
+            nameKey,
+            levelForLayer.nameField,
+            "Unit",
+            "Custom_Unit_Code",
+            "adm1_en",
+            "adm2_en",
+            "adm3_en",
+            "adm4_en",
+          ]),
+        ];
         const rows = useCrimeJoin
           ? await queryJoinedCrimeAttributes({
               map,
@@ -748,7 +765,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               map,
               level: levelForLayer,
               layer,
-              outFields: queryFields,
+              outFields: joinOutFields,
               unitFilter: crimeFilters.unit,
             });
         const built =
@@ -767,15 +784,17 @@ export const useAppStore = create<AppState>((set, get) => ({
                 aliases,
                 requestedScheme: symScheme,
               });
-        // Indicator fields live on hosted tables, not geometry — classBreaks/field
-        // would paint everything default gray. Map joined values onto admin name field.
+        // Indicator fields live on hosted tables, not geometry — classBreaks / Arcade
+        // valueExpression cannot read table values. Always map joined values onto the
+        // admin name field (adm1_en / adm2_en / …) as uniqueValue field1.
         let rendererToApply = built.renderer;
         if (symLayerGroup === "boundary") {
           const layerFields = map.schemaOf(layer);
-          if (fieldsMissingOnLayer(layerFields, names)) {
-            const keyField =
-              resolveFieldName(layerFields, levelForLayer.nameField) ??
-              levelForLayer.nameField;
+          const keyField =
+            resolveFieldName(layerFields, levelForLayer.nameField) ??
+            levelForLayer.nameField;
+          // Materialize whenever values came from a join (fields missing OR crime join).
+          if (fieldsMissingOnLayer(layerFields, names) || useCrimeJoin || rows.length > 0) {
             rendererToApply = materializeJoinedBoundaryRenderer({
               renderer: built.renderer,
               rows,
@@ -785,6 +804,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
         }
         map.applyRenderer(layer, rendererToApply);
+        try {
+          (layer as { refresh?: () => void }).refresh?.();
+        } catch {
+          /* optional */
+        }
         layer.visible = true;
         if (symLayerGroup === "chart") {
           const totalExpr = names
