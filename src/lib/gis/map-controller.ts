@@ -523,13 +523,48 @@ export class MapController {
     return toFieldInfoFromEsri(layer.fields ?? []);
   }
 
-  async applyFilters(filters: LocationFilters): Promise<void> {
+  /**
+   * Apply admin + Unit filters to all boundary/chart layers.
+   * Unit is applied when the layer has a Unit field; otherwise names matching
+   * that Unit are loaded from the hosted admin table and used in an IN clause.
+   */
+  async applyFilters(filters: LocationFilters, unit?: string | null): Promise<void> {
+    const unitTrim = unit?.trim() || null;
+    // Pre-load name lists per level when Unit is set but may not exist on geometry.
+    const namesByLevel = new Map<string, string[]>();
+    if (unitTrim) {
+      for (const level of ADMIN_LEVELS) {
+        try {
+          const names = await this.namesForUnitOnLevel(level, unitTrim, filters);
+          if (names.length) namesByLevel.set(level.id, names);
+        } catch {
+          /* table optional */
+        }
+      }
+    }
+
     for (const level of ADMIN_LEVELS) {
-      const where = whereForLevel(level, filters) || "1=1";
-      const expression = where === "1=1" ? "1=1" : where;
       for (const group of ["boundary", "chart"] as LayerGroupId[]) {
         const layer = this.findLayer(level.layerTitles[group]);
         if (!layer) continue;
+        const schema = this.schemaOf(layer);
+        const hasUnit = schema.some((f) => f.name.toLowerCase() === "unit");
+        let expression = whereForLevel(level, filters, hasUnit ? unitTrim : null) || "1=1";
+        if (unitTrim && !hasUnit) {
+          const names = namesByLevel.get(level.id) ?? [];
+          if (names.length) {
+            const nameField = level.nameField;
+            const inList = names
+              .map((n) => `'${n.replaceAll("'", "''")}'`)
+              .join(",");
+            const nameClause = `${nameField} IN (${inList})`;
+            expression =
+              expression && expression !== "1=1"
+                ? `(${expression}) AND (${nameClause})`
+                : nameClause;
+          }
+        }
+        if (!expression) expression = "1=1";
         layer.definitionExpression = expression;
         try {
           (layer as { refresh?: () => void }).refresh?.();
@@ -538,7 +573,46 @@ export class MapController {
         }
       }
     }
-    await this.zoomToFilters(filters);
+    await this.zoomToFilters(filters, unitTrim);
+  }
+
+  /** Admin feature names at a level that belong to the given Unit (from hosted table). */
+  private async namesForUnitOnLevel(
+    level: (typeof ADMIN_LEVELS)[number],
+    unit: string,
+    filters: LocationFilters,
+  ): Promise<string[]> {
+    const table = this.findLayer(level.tableTitle);
+    if (!table) return [];
+    const unitEsc = unit.replaceAll("'", "''");
+    const clauses = [`Unit = '${unitEsc}'`];
+    if (filters.division && level.id !== "division") {
+      clauses.push(`adm1_en = '${filters.division.replaceAll("'", "''")}'`);
+    }
+    if (filters.district && (level.id === "upazila" || level.id === "union")) {
+      clauses.push(`adm2_en = '${filters.district.replaceAll("'", "''")}'`);
+    }
+    if (filters.upazila && level.id === "union") {
+      clauses.push(`adm3_en = '${filters.upazila.replaceAll("'", "''")}'`);
+    }
+    const where = clauses.join(" AND ");
+    try {
+      const features = await this.queryAttributes(table, {
+        where,
+        outFields: [level.nameField],
+        returnGeometry: false,
+        returnDistinctValues: true,
+        num: 5000,
+      });
+      const names = new Set<string>();
+      for (const f of features) {
+        const v = f.attributes?.[level.nameField];
+        if (v != null && String(v).trim()) names.add(String(v).trim());
+      }
+      return Array.from(names);
+    } catch {
+      return [];
+    }
   }
 
   async applyEdits(
@@ -747,16 +821,24 @@ export class MapController {
     return typeof ext.clone === "function" ? ext.clone() : this.view.extent;
   }
 
-  async zoomToFilters(filters: LocationFilters): Promise<void> {
+  async zoomToFilters(filters: LocationFilters, unit?: string | null): Promise<void> {
     if (!this.view) return;
+    // Prefer deepest admin selection; if only Unit is set, zoom on District layer by Unit.
     const deepest = [...ADMIN_LEVELS].reverse().find((level) => filters[level.id]);
-    if (!deepest) {
+    if (!deepest && !(unit && unit.trim())) {
       await this.resetExtent();
       return;
     }
-    const layer = this.findLayer(deepest.layerTitles.boundary);
+    const targetLevel = deepest ?? ADMIN_LEVELS.find((l) => l.id === "district") ?? ADMIN_LEVELS[0]!;
+    const layer = this.findLayer(targetLevel.layerTitles.boundary);
     if (!layer) return;
-    const where = whereForLevel(deepest, filters) || "1=1";
+    let where = whereForLevel(targetLevel, filters, unit) || "1=1";
+    const schema = this.schemaOf(layer);
+    const hasUnit = schema.some((f) => f.name.toLowerCase() === "unit");
+    if (unit && unit.trim() && !hasUnit) {
+      where = whereForLevel(targetLevel, filters, null) || "1=1";
+    }
+    if (!where) where = "1=1";
     try {
       const result = await layer.queryExtent({ where, returnGeometry: true });
       if (result.count > 0 && result.extent) {
