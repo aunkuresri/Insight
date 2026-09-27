@@ -7,13 +7,24 @@ type LocationFiltersProps = {
   variant?: "header" | "panel";
 };
 
+type CrimeFilterKey = "unit" | "year" | "month";
+
+const CRIME_FILTER_META: Array<{ id: CrimeFilterKey; label: string; allLabel: string }> = [
+  { id: "unit", label: "Unit", allLabel: "All units" },
+  { id: "year", label: "Year", allLabel: "All years" },
+  { id: "month", label: "Month", allLabel: "All months" },
+];
+
 export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
   const filters = useAppStore((s) => s.filters);
   const options = useAppStore((s) => s.filterOptions);
+  const crimeFilters = useAppStore((s) => s.crimeFilters);
+  const crimeFilterOptions = useAppStore((s) => s.crimeFilterOptions);
   const setFilter = useAppStore((s) => s.setFilter);
+  const setCrimeFilter = useAppStore((s) => s.setCrimeFilter);
   const clearFilters = useAppStore((s) => s.clearFilters);
   const mapReady = useAppStore((s) => s.mapReady);
-  const [openId, setOpenId] = useState<AdminLevelId | null>(null);
+  const [openId, setOpenId] = useState<AdminLevelId | CrimeFilterKey | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -35,11 +46,24 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
     };
   }, [openId]);
 
-  const hasFilter = Object.values(filters).some(Boolean);
+  const hasLocationFilter = Object.values(filters).some(Boolean);
+  const hasCrimeFilter = Boolean(crimeFilters.unit || crimeFilters.year || crimeFilters.month);
+  const hasFilter = hasLocationFilter || hasCrimeFilter;
 
   const selectValue = (levelId: AdminLevelId, name: string | null) => {
     void setFilter(levelId, name);
     setOpenId(null);
+  };
+
+  const selectCrime = (key: CrimeFilterKey, name: string | null) => {
+    void setCrimeFilter(key, name);
+    setOpenId(null);
+  };
+
+  const crimeList = (key: CrimeFilterKey): string[] => {
+    if (key === "unit") return crimeFilterOptions.units ?? [];
+    if (key === "year") return crimeFilterOptions.years ?? [];
+    return crimeFilterOptions.months ?? [];
   };
 
   if (variant === "header") {
@@ -124,6 +148,79 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
             </div>
           );
         })}
+
+        {CRIME_FILTER_META.map((meta) => {
+          const value = crimeFilters[meta.id] ?? "";
+          const list = crimeList(meta.id);
+          const isOpen = openId === meta.id;
+          const isActive = Boolean(value);
+          const disabled = !mapReady;
+          return (
+            <div
+              key={meta.id}
+              className={`header-filter-dd${isOpen ? " is-open" : ""}${isActive ? " is-active" : ""}`}
+            >
+              <button
+                type="button"
+                className="header-filter-dd-btn"
+                disabled={disabled}
+                aria-expanded={isOpen}
+                aria-haspopup="listbox"
+                title={isActive ? value : meta.label}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (disabled) return;
+                  setOpenId((cur) => (cur === meta.id ? null : meta.id));
+                }}
+              >
+                <span className="header-filter-dd-label">{meta.label}</span>
+                {isActive ? (
+                  <span className="header-filter-dot" aria-label={`Selected: ${value}`} />
+                ) : null}
+                <calcite-icon icon={isOpen ? "chevron-up" : "chevron-down"} scale="s" />
+              </button>
+              {isOpen ? (
+                <ul
+                  className="header-filter-dd-menu"
+                  role="listbox"
+                  aria-label={meta.label}
+                  onClick={(e) => e.stopPropagation()}
+                  onMouseDown={(e) => e.stopPropagation()}
+                >
+                  <li role="option" aria-selected={!value}>
+                    <button
+                      type="button"
+                      className={`header-filter-dd-option${!value ? " is-active" : ""}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectCrime(meta.id, null);
+                      }}
+                    >
+                      {meta.allLabel}
+                    </button>
+                  </li>
+                  {list.map((name) => (
+                    <li key={name} role="option" aria-selected={value === name}>
+                      <button
+                        type="button"
+                        className={`header-filter-dd-option${value === name ? " is-active" : ""}`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          selectCrime(meta.id, name);
+                        }}
+                      >
+                        {name}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          );
+        })}
+
         {hasFilter ? (
           <button
             type="button"
@@ -169,6 +266,30 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
                     ? `All ${level.label.toLowerCase()}s`
                     : `Select ${ADMIN_LEVELS.find((l) => l.id === level.parentId)?.label ?? "parent"} first`}
               </option>
+              {list.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+        );
+      })}
+      {CRIME_FILTER_META.map((meta) => {
+        const value = crimeFilters[meta.id] ?? "";
+        const list = crimeList(meta.id);
+        return (
+          <label key={meta.id} className="field">
+            <span className="field-label-bold">{meta.label}</span>
+            <select
+              value={value}
+              disabled={!mapReady}
+              onChange={(event) => {
+                const next = event.target.value || null;
+                void setCrimeFilter(meta.id, next);
+              }}
+            >
+              <option value="">{meta.allLabel}</option>
               {list.map((name) => (
                 <option key={name} value={name}>
                   {name}
