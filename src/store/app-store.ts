@@ -3,17 +3,22 @@ import { getAppConfig } from "@/config/app-config";
 import { INDICATOR_GROUPS, allIndicatorFields, kpiFieldsForGroup, labelForField } from "@/config/indicators";
 import {
   ADMIN_LEVELS,
+  emptyCrimeFilters,
   emptyFilters,
   getAdminLevel,
+  sortMonths,
   type AdminLevelId,
+  type CrimeFilters,
   type LayerGroupId,
   type LocationFilters,
 } from "@/config/layers";
 import { resolveField, resolveFieldName, type FieldInfo } from "@/lib/gis/fields";
 import { getMapController } from "@/lib/gis/map-controller";
 import {
+  loadCrimeFilterOptions,
   queryCrimeAggregates,
   queryJoinedAttributes,
+  queryJoinedCrimeAttributes,
   schemaForLevel,
   sumJoinedFields,
   unitsForLevelSelection,
@@ -79,6 +84,8 @@ type AppState = {
   manualLevel: AdminLevelId;
   filters: LocationFilters;
   filterOptions: Record<AdminLevelId, string[]>;
+  crimeFilters: CrimeFilters;
+  crimeFilterOptions: { units: string[]; years: string[]; months: string[] };
   analyticsGroup: string;
   analyticsMetric: string;
   rankingColumns: string[];
@@ -110,6 +117,7 @@ type AppState = {
   setLevelMode: (mode: "auto" | "manual") => void;
   setManualLevel: (level: AdminLevelId) => void;
   setFilter: (level: AdminLevelId, value: string | null) => Promise<void>;
+  setCrimeFilter: (key: keyof CrimeFilters, value: string | null) => Promise<void>;
   clearFilters: () => Promise<void>;
   refreshFilterOptions: () => Promise<void>;
   refreshAnalytics: () => Promise<void>;
@@ -156,6 +164,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   manualLevel: "division",
   filters: emptyFilters(),
   filterOptions: { division: [], district: [], upazila: [], union: [] },
+  crimeFilters: emptyCrimeFilters(),
+  crimeFilterOptions: { units: [], years: [], months: [] },
   analyticsGroup: initialGroup,
   analyticsMetric: initialColumns[0] ?? getAppConfig().defaultMetric,
   rankingColumns: initialColumns,
@@ -214,14 +224,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     await get().refreshFilterOptions();
     await get().refreshAnalytics();
   },
+  setCrimeFilter: async (key, value) => {
+    const crimeFilters = { ...get().crimeFilters, [key]: value };
+    set({ crimeFilters, selectionName: null, selectionGeometry: null, selectionInfo: null });
+    await get().refreshAnalytics();
+  },
   clearFilters: async () => {
     const filters = emptyFilters();
+    const crimeFilters = emptyCrimeFilters();
     const map = getMapController();
     if (map) {
       await map.applyFilters(filters);
       await map.resetExtent();
     }
-    set({ filters, selectionName: null, selectionGeometry: null, selectionInfo: null });
+    set({ filters, crimeFilters, selectionName: null, selectionGeometry: null, selectionInfo: null });
     await get().refreshFilterOptions();
     await get().refreshAnalytics();
   },
@@ -271,7 +287,18 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
       }
     }
-    set({ filterOptions: options });
+    let crimeFilterOptions = { units: [] as string[], years: [] as string[], months: [] as string[] };
+    try {
+      const loaded = await loadCrimeFilterOptions(map);
+      crimeFilterOptions = {
+        units: loaded.units,
+        years: loaded.years,
+        months: sortMonths(loaded.months),
+      };
+    } catch {
+      /* Crime_Data optional */
+    }
+    set({ filterOptions: options, crimeFilterOptions });
   },
   refreshAnalytics: async () => {
     const map = getMapController();
@@ -316,10 +343,14 @@ export const useAppStore = create<AppState>((set, get) => ({
             ...(state.rankingColumns.length ? state.rankingColumns : []),
           ]),
         ];
+        const crimeFilterUnit = state.crimeFilters.unit;
+        const geoUnits = units.length ? units : null;
+        const unitList = crimeFilterUnit ? [crimeFilterUnit] : geoUnits;
         const crime = await queryCrimeAggregates({
           map,
           fieldNames: crimeFields,
-          units: units.length ? units : null,
+          units: unitList,
+          crimeFilters: state.crimeFilters,
         });
         kpiValues = kpiFieldDefs.map((f) => ({
           id: f.id,
@@ -340,6 +371,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             fieldNames: incidentResolved.map((f) => f.name),
             where,
             geometry,
+            unitFilter: state.crimeFilters.unit,
           });
           mapIncidentKpis = mapIncidentFieldDefs.map((f) => {
             const hit = incidentResolved.find((r) => r.id === f.id);
@@ -385,6 +417,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             fieldNames: [...new Set(resolvedKpis.map((f) => f.name))],
             where,
             geometry,
+            unitFilter: state.crimeFilters.unit,
           });
           const byId = new Map(resolvedKpis.map((f) => [f.id, sums[f.name] ?? 0] as const));
           kpiValues = kpiFieldDefs.map((f) => ({
@@ -412,6 +445,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             fieldNames: compositionFields.map((f) => f.name),
             where,
             geometry,
+            unitFilter: state.crimeFilters.unit,
           });
           composition = compositionFields.map((f) => ({
             id: f.id,
@@ -441,6 +475,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             orderByFields: [`${primary.name} DESC`],
             num: getAppConfig().rankingRows,
             geometry,
+            unitFilter: state.crimeFilters.unit,
           });
           ranking = rows.map((attrs) => {
             const columns: Record<string, number> = {};
@@ -578,20 +613,60 @@ export const useAppStore = create<AppState>((set, get) => ({
           })
           .filter(Boolean) as Array<{ id: string; name: string; label: string }>;
         if (!resolved.length) {
-          throw new Error(
-            `None of the selected fields exist on "${layer.title}" or its hosted table "${levelForLayer.tableTitle}".`,
+          const crimeIds = new Set(
+            (INDICATOR_GROUPS.find((g) => g.id === "Crimes")?.fields ?? []).map((f) => f.id),
           );
+          const asCrime = symFields.filter((id) => crimeIds.has(id));
+          if (!asCrime.length) {
+            throw new Error(
+              `None of the selected fields exist on "${layer.title}" or its hosted table "${levelForLayer.tableTitle}".`,
+            );
+          }
+          for (const id of asCrime) {
+            resolved.push({ id, name: id, label: labelForField(id) });
+          }
         }
         const aliases = Object.fromEntries(resolved.map((f) => [f.name, f.label]));
         const names = resolved.map((f) => f.name);
         const sizeResolved = symSizeField ? resolveField(schema, symSizeField) : null;
         const queryFields = sizeResolved ? [...new Set([...names, sizeResolved.name])] : names;
-        const rows = await queryJoinedAttributes({
-          map,
-          level: levelForLayer,
-          layer,
-          outFields: queryFields,
-        });
+        const crimeFieldIds = new Set(
+          (INDICATOR_GROUPS.find((g) => g.id === "Crimes")?.fields ?? []).map((f) => f.id),
+        );
+        const useCrimeJoin = resolved.some((f) => crimeFieldIds.has(f.id));
+        const { crimeFilters } = get();
+        let geoUnits: string[] | null = null;
+        try {
+          geoUnits = await unitsForLevelSelection({
+            map,
+            level: levelForLayer,
+            layer,
+            where: layer.definitionExpression || "1=1",
+          });
+        } catch {
+          geoUnits = null;
+        }
+        const rows = useCrimeJoin
+          ? await queryJoinedCrimeAttributes({
+              map,
+              level: levelForLayer,
+              layer,
+              fieldNames: names,
+              where: layer.definitionExpression || "1=1",
+              crimeFilters,
+              units: crimeFilters.unit
+                ? [crimeFilters.unit]
+                : geoUnits?.length
+                  ? geoUnits
+                  : null,
+            })
+          : await queryJoinedAttributes({
+              map,
+              level: levelForLayer,
+              layer,
+              outFields: queryFields,
+              unitFilter: crimeFilters.unit,
+            });
         const built =
           symLayerGroup === "chart"
             ? buildChartRenderer({
