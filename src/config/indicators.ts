@@ -1,13 +1,12 @@
 /**
  * Indicator catalog.
  *
- * `id` is the canonical field name from the data model (as documented for the
- * web map). The map controller resolves it against each layer's schema using
- * case-insensitive name / alias matching, so mixed-case and underscore variants
- * in the service do not need to be listed twice.
+ * `id` is the canonical field name from the hosted tables (Division / District /
+ * Upazila / Union / Crime_Data). The map controller resolves it against each
+ * table (and layer) schema using case-insensitive name / alias matching.
  *
  * To retarget this app (health, education, …) replace this file and keep the
- * rest of the workbench. Fields that are missing from a given layer are hidden
+ * rest of the workbench. Fields that are missing from a given table are hidden
  * at runtime.
  */
 
@@ -21,6 +20,8 @@ export type IndicatorGroup = {
   label: string;
   description: string;
   fields: IndicatorField[];
+  /** When true, values come from Crime_Data (Unit × year × month), not admin tables. */
+  source?: "admin" | "crime";
 };
 
 /** Composition chart definition for the analytics panel. */
@@ -38,19 +39,43 @@ export const INDICATOR_GROUPS: IndicatorGroup[] = [
     id: "Incident",
     label: "Incident",
     description: "Crime, judgmental, resilience and impact counts",
+    source: "admin",
     fields: [
-      { id: "Total_Incidents", label: "Total Incidents" },
-      { id: "Crime", label: "Crime" },
-      { id: "Judgmental", label: "Judgmental" },
-      { id: "Resilience", label: "Resilience" },
-      { id: "Total_Death", label: "Death" },
-      { id: "Total_Injured", label: "Injured" },
+      { id: "total_crime", label: "Total Crime" },
+      { id: "crime", label: "Crime" },
+      { id: "judgmental", label: "Judgmental" },
+      { id: "resilience", label: "Resilience" },
+      { id: "total_death", label: "Death" },
+      { id: "total_injured", label: "Injured" },
+      { id: "dominant_count", label: "Dominant Count" },
+    ],
+  },
+  {
+    id: "Crimes",
+    label: "Crimes",
+    description: "Crime types from Crime_Data (by police Unit, year, month)",
+    source: "crime",
+    fields: [
+      { id: "total_cases", label: "Total Cases" },
+      { id: "dacoity", label: "Dacoity" },
+      { id: "robbery", label: "Robbery" },
+      { id: "murder", label: "Murder" },
+      { id: "speedy_trial", label: "Speedy Trial" },
+      { id: "riot", label: "Riot" },
+      { id: "woman_child_repression", label: "Woman & Child Repression" },
+      { id: "kidnapping", label: "Kidnapping" },
+      { id: "police_assault", label: "Police Assault" },
+      { id: "burglary", label: "Burglary" },
+      { id: "theft", label: "Theft" },
+      { id: "other_cases", label: "Other Cases" },
+      { id: "recovery_cases", label: "Recovery Cases" },
     ],
   },
   {
     id: "Demography",
     label: "Demography",
     description: "Population structure and religious composition",
+    source: "admin",
     fields: [
       { id: "Population", label: "Population" },
       { id: "Male_Population", label: "Male Population" },
@@ -63,12 +88,14 @@ export const INDICATOR_GROUPS: IndicatorGroup[] = [
       { id: "Muslim_Population", label: "Muslim Population" },
       { id: "Hindu_Population", label: "Hindu Population" },
       { id: "Other_Religion_Population", label: "Other Religion Population" },
+      { id: "total_population", label: "Total Population (alt)" },
     ],
   },
   {
     id: "Socio-Economic",
     label: "Socio-Economic",
     description: "Households, youth work status and employment sector",
+    source: "admin",
     fields: [
       { id: "Total_Households", label: "Total Households" },
       { id: "Pucca_Households", label: "Pucca Households" },
@@ -88,14 +115,15 @@ export const INDICATOR_GROUPS: IndicatorGroup[] = [
     id: "Point of Interest",
     label: "Point of Interest",
     description: "Educational institutions and markets (polygon counts)",
+    source: "admin",
     fields: [
-      { id: "Kindergarten", label: "Kindergarten" },
-      { id: "School", label: "School" },
-      { id: "Madrasha", label: "Madrasha" },
-      { id: "College", label: "College" },
-      { id: "University", label: "University" },
+      { id: "kindergarten", label: "Kindergarten" },
+      { id: "school", label: "School" },
+      { id: "madrasha", label: "Madrasha" },
+      { id: "college", label: "College" },
+      { id: "university", label: "University" },
       { id: "Market", label: "Market" },
-      { id: "Total_Educational", label: "Total Educational Institutions" },
+      { id: "total_educational", label: "Total Educational Institutions" },
     ],
   },
 ];
@@ -106,12 +134,20 @@ export const INDICATOR_GROUPS: IndicatorGroup[] = [
  */
 export const KPI_FIELDS_BY_GROUP: Record<string, string[]> = {
   Incident: [
-    "Total_Incidents",
-    "Crime",
-    "Judgmental",
-    "Resilience",
-    "Total_Death",
-    "Total_Injured",
+    "total_crime",
+    "crime",
+    "judgmental",
+    "resilience",
+    "total_death",
+    "total_injured",
+  ],
+  Crimes: [
+    "total_cases",
+    "murder",
+    "robbery",
+    "dacoity",
+    "theft",
+    "woman_child_repression",
   ],
   Demography: [
     "Population",
@@ -132,11 +168,11 @@ export const KPI_FIELDS_BY_GROUP: Record<string, string[]> = {
     "Not_Working_Youth",
   ],
   "Point of Interest": [
-    "Kindergarten",
-    "School",
-    "Madrasha",
-    "College",
-    "University",
+    "kindergarten",
+    "school",
+    "madrasha",
+    "college",
+    "university",
     "Market",
   ],
 };
@@ -152,14 +188,39 @@ export const COMPOSITION_CHARTS: Record<string, CompositionChartDef[]> = {
       title: "Incident type",
       description: "Crime, resilience and judgmental",
       type: "pie",
-      fieldIds: ["Crime", "Resilience", "Judgmental"],
+      fieldIds: ["crime", "resilience", "judgmental"],
     },
     {
       id: "incident-impact",
       title: "Impact",
       description: "Injured and death",
       type: "pie",
-      fieldIds: ["Total_Injured", "Total_Death"],
+      fieldIds: ["total_injured", "total_death"],
+    },
+  ],
+  Crimes: [
+    {
+      id: "crime-major",
+      title: "Major crimes",
+      description: "Murder, robbery, dacoity, theft",
+      type: "pie",
+      fieldIds: ["murder", "robbery", "dacoity", "theft"],
+    },
+    {
+      id: "crime-other",
+      title: "Other case types",
+      description: "Burglary, kidnapping, repression, recovery",
+      type: "pie",
+      fieldIds: [
+        "burglary",
+        "kidnapping",
+        "woman_child_repression",
+        "police_assault",
+        "riot",
+        "speedy_trial",
+        "other_cases",
+        "recovery_cases",
+      ],
     },
   ],
   Demography: [
@@ -233,16 +294,16 @@ export const COMPOSITION_CHARTS: Record<string, CompositionChartDef[]> = {
       title: "Educational institutions",
       description: "Kindergarten through university",
       type: "pie",
-      fieldIds: ["Kindergarten", "School", "Madrasha", "College", "University"],
+      fieldIds: ["kindergarten", "school", "madrasha", "college", "university"],
     },
   ],
 };
 
 export const KPI_FIELDS: IndicatorField[] = [
-  { id: "Total_Incidents", label: "Total Incidents" },
-  { id: "Crime", label: "Crime" },
-  { id: "Total_Death", label: "Deaths" },
-  { id: "Total_Injured", label: "Injured" },
+  { id: "total_crime", label: "Total Crime" },
+  { id: "crime", label: "Crime" },
+  { id: "total_death", label: "Deaths" },
+  { id: "total_injured", label: "Injured" },
   { id: "Population", label: "Population" },
 ];
 
