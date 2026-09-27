@@ -8,6 +8,9 @@
  * Layer groups:
  *   - Boundary — filled polygons (bivariate / ternary / choropleth / predominant)
  *   - Chart    — pie charts drawn on the same polygons (size = total or a field)
+ *
+ * Indicator attributes live on hosted tables (not the geometry layers).
+ * Join geometry layers to tables with `tableTitle` + `tableJoinFields`.
  */
 
 export const LAYER_GROUPS = [
@@ -40,6 +43,13 @@ export type AdminLevel = {
     boundary: string;
     chart: string;
   };
+  /** Hosted table title in the web map (indicator attributes). */
+  tableTitle: string;
+  /**
+   * Fields used to join the geometry layer to the hosted table.
+   * Prefer Unit + admin name; fall back to whichever exist on both sides.
+   */
+  tableJoinFields: string[];
   /**
    * Esri scale visibility (same contract as FeatureLayer.minScale / maxScale):
    * visible when (minScale === 0 || scale <= minScale) && (maxScale === 0 || scale >= maxScale).
@@ -64,6 +74,8 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       boundary: "Division Boundary",
       chart: "Division Chart",
     },
+    tableTitle: "Division",
+    tableJoinFields: ["adm1_en", "Unit"],
     minScale: 0,
     maxScale: 2_629_532,
     viewScale: 4_200_000,
@@ -81,6 +93,8 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       boundary: "District Boundary",
       chart: "District Chart",
     },
+    tableTitle: "District",
+    tableJoinFields: ["adm2_en", "Unit"],
     minScale: 2_629_532,
     maxScale: 689_316,
     viewScale: 1_350_000,
@@ -98,6 +112,8 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       boundary: "Upazila Boundary",
       chart: "Upazila Chart",
     },
+    tableTitle: "Upazila",
+    tableJoinFields: ["adm3_en", "Unit"],
     minScale: 689_319,
     maxScale: 115_648,
     viewScale: 260_000,
@@ -115,11 +131,19 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       boundary: "Union Boundary",
       chart: "Union Chart",
     },
+    tableTitle: "Union",
+    tableJoinFields: ["adm4_en", "Unit", "Custom_Unit_Code"],
     minScale: 115_648,
     maxScale: 0,
     viewScale: 36_000,
   },
 ];
+
+/** Crime time-series hosted table (by Unit / Custom_Unit_Code / year / month). */
+export const CRIME_TABLE = {
+  title: "Crime_Data",
+  joinFields: ["Unit", "Custom_Unit_Code"],
+} as const;
 
 export function getAdminLevel(id: AdminLevelId): AdminLevel {
   const found = ADMIN_LEVELS.find((level) => level.id === id);
