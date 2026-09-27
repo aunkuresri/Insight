@@ -65,9 +65,18 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
     return crimeFilterOptions.months ?? [];
   };
 
-  const renderAdminDd = (level: (typeof ADMIN_LEVELS)[number]) => {
-    const parentReady = !level.parentId || Boolean(filters[level.parentId]);
-    const disabled = !mapReady || !parentReady;
+  /** Cascade: Division → Unit → District → Upazila → Union */
+  const divisionReady = mapReady;
+  const unitReady = mapReady && Boolean(filters.division);
+  const districtReady = mapReady && Boolean(crimeFilters.unit);
+  const upazilaReady = mapReady && Boolean(filters.district);
+  const unionReady = mapReady && Boolean(filters.upazila);
+
+  const renderAdminDd = (
+    level: (typeof ADMIN_LEVELS)[number],
+    enabled: boolean,
+    needLabel: string,
+  ) => {
     const value = filters[level.id] ?? "";
     const list = options[level.id] ?? [];
     const isOpen = openId === level.id;
@@ -75,9 +84,9 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
     const allLabel =
       level.id === "division"
         ? "All divisions"
-        : parentReady
+        : enabled
           ? `All ${level.label.toLowerCase()}s`
-          : `Select ${ADMIN_LEVELS.find((l) => l.id === level.parentId)?.label ?? "parent"} first`;
+          : needLabel;
 
     return (
       <div
@@ -87,13 +96,13 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
         <button
           type="button"
           className="header-filter-dd-btn"
-          disabled={disabled}
+          disabled={!enabled}
           aria-expanded={isOpen}
           aria-haspopup="listbox"
           title={isActive ? value : level.label}
           onClick={(e) => {
             e.stopPropagation();
-            if (disabled) return;
+            if (!enabled) return;
             setOpenId((cur) => (cur === level.id ? null : level.id));
           }}
         >
@@ -147,12 +156,13 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
 
   const renderCrimeDd = (
     meta: { id: CrimeFilterKey; label: string; allLabel: string },
+    enabled: boolean,
+    needLabel: string,
   ) => {
     const value = crimeFilters[meta.id] ?? "";
     const list = crimeList(meta.id);
     const isOpen = openId === meta.id;
     const isActive = Boolean(value);
-    const disabled = !mapReady;
     return (
       <div
         key={meta.id}
@@ -161,13 +171,13 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
         <button
           type="button"
           className="header-filter-dd-btn"
-          disabled={disabled}
+          disabled={!enabled}
           aria-expanded={isOpen}
           aria-haspopup="listbox"
           title={isActive ? value : meta.label}
           onClick={(e) => {
             e.stopPropagation();
-            if (disabled) return;
+            if (!enabled) return;
             setOpenId((cur) => (cur === meta.id ? null : meta.id));
           }}
         >
@@ -195,7 +205,7 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
                   selectCrime(meta.id, null);
                 }}
               >
-                {meta.allLabel}
+                {enabled ? meta.allLabel : needLabel}
               </button>
             </li>
             {list.map((name) => (
@@ -220,15 +230,25 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
   };
 
   const division = ADMIN_LEVELS.find((l) => l.id === "division")!;
-  const restAdmin = ADMIN_LEVELS.filter((l) => l.id !== "division");
+  const district = ADMIN_LEVELS.find((l) => l.id === "district")!;
+  const upazila = ADMIN_LEVELS.find((l) => l.id === "upazila")!;
+  const union = ADMIN_LEVELS.find((l) => l.id === "union")!;
 
   if (variant === "header") {
     return (
       <div className="header-filters" role="group" aria-label="Location filters" ref={rootRef}>
-        {renderAdminDd(division)}
-        {renderCrimeDd({ id: "unit", label: "Unit", allLabel: "All units" })}
-        {restAdmin.map((level) => renderAdminDd(level))}
-        {YEAR_MONTH_META.map((meta) => renderCrimeDd(meta))}
+        {renderAdminDd(division, divisionReady, "All divisions")}
+        {renderCrimeDd(
+          { id: "unit", label: "Unit", allLabel: "All units" },
+          unitReady,
+          "Select Division first",
+        )}
+        {renderAdminDd(district, districtReady, "Select Unit first")}
+        {renderAdminDd(upazila, upazilaReady, "Select District first")}
+        {renderAdminDd(union, unionReady, "Select Upazila first")}
+        {YEAR_MONTH_META.map((meta) =>
+          renderCrimeDd(meta, mapReady, meta.allLabel),
+        )}
         {hasFilter ? (
           <button
             type="button"
@@ -255,10 +275,9 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
         <span className="field-label-bold">{division.label}</span>
         <select
           value={filters.division ?? ""}
-          disabled={!mapReady}
+          disabled={!divisionReady}
           onChange={(event) => {
-            const next = event.target.value || null;
-            void setFilter("division", next);
+            void setFilter("division", event.target.value || null);
           }}
         >
           <option value="">All divisions</option>
@@ -273,13 +292,12 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
         <span className="field-label-bold">Unit</span>
         <select
           value={crimeFilters.unit ?? ""}
-          disabled={!mapReady}
+          disabled={!unitReady}
           onChange={(event) => {
-            const next = event.target.value || null;
-            void setCrimeFilter("unit", next);
+            void setCrimeFilter("unit", event.target.value || null);
           }}
         >
-          <option value="">All units</option>
+          <option value="">{unitReady ? "All units" : "Select Division first"}</option>
           {(crimeFilterOptions.units ?? []).map((name) => (
             <option key={name} value={name}>
               {name}
@@ -287,60 +305,76 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
           ))}
         </select>
       </label>
-      {restAdmin.map((level) => {
-        const parentReady = !level.parentId || Boolean(filters[level.parentId]);
-        const disabled = !mapReady || !parentReady;
-        const value = filters[level.id] ?? "";
-        const list = options[level.id] ?? [];
-        return (
-          <label key={level.id} className="field">
-            <span className="field-label-bold">{level.label}</span>
-            <select
-              value={value}
-              disabled={disabled}
-              onChange={(event) => {
-                const next = event.target.value || null;
-                void setFilter(level.id as AdminLevelId, next);
-              }}
-            >
-              <option value="">
-                {parentReady
-                  ? `All ${level.label.toLowerCase()}s`
-                  : `Select ${ADMIN_LEVELS.find((l) => l.id === level.parentId)?.label ?? "parent"} first`}
+      <label className="field">
+        <span className="field-label-bold">{district.label}</span>
+        <select
+          value={filters.district ?? ""}
+          disabled={!districtReady}
+          onChange={(event) => {
+            void setFilter("district", event.target.value || null);
+          }}
+        >
+          <option value="">{districtReady ? "All districts" : "Select Unit first"}</option>
+          {(options.district ?? []).map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="field">
+        <span className="field-label-bold">{upazila.label}</span>
+        <select
+          value={filters.upazila ?? ""}
+          disabled={!upazilaReady}
+          onChange={(event) => {
+            void setFilter("upazila", event.target.value || null);
+          }}
+        >
+          <option value="">{upazilaReady ? "All upazilas" : "Select District first"}</option>
+          {(options.upazila ?? []).map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="field">
+        <span className="field-label-bold">{union.label}</span>
+        <select
+          value={filters.union ?? ""}
+          disabled={!unionReady}
+          onChange={(event) => {
+            void setFilter("union", event.target.value || null);
+          }}
+        >
+          <option value="">{unionReady ? "All unions" : "Select Upazila first"}</option>
+          {(options.union ?? []).map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {YEAR_MONTH_META.map((meta) => (
+        <label key={meta.id} className="field">
+          <span className="field-label-bold">{meta.label}</span>
+          <select
+            value={crimeFilters[meta.id] ?? ""}
+            disabled={!mapReady}
+            onChange={(event) => {
+              void setCrimeFilter(meta.id, event.target.value || null);
+            }}
+          >
+            <option value="">{meta.allLabel}</option>
+            {(crimeList(meta.id) ?? []).map((name) => (
+              <option key={name} value={name}>
+                {name}
               </option>
-              {list.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </label>
-        );
-      })}
-      {YEAR_MONTH_META.map((meta) => {
-        const value = crimeFilters[meta.id] ?? "";
-        const list = crimeList(meta.id);
-        return (
-          <label key={meta.id} className="field">
-            <span className="field-label-bold">{meta.label}</span>
-            <select
-              value={value}
-              disabled={!mapReady}
-              onChange={(event) => {
-                const next = event.target.value || null;
-                void setCrimeFilter(meta.id, next);
-              }}
-            >
-              <option value="">{meta.allLabel}</option>
-              {list.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </label>
-        );
-      })}
+            ))}
+          </select>
+        </label>
+      ))}
       {hasFilter ? (
         <div className="clear-row">
           <button
