@@ -290,12 +290,55 @@ export const useAppStore = create<AppState>((set, get) => ({
           clauses.push(`${pField} = '${pValue.replaceAll("'", "''")}'`);
         }
       }
-      if (level.id === "district" && crimeFilters.unit) {
+      // Unit restricts District, Upazila and Union (not Division).
+      if (crimeFilters.unit && level.id !== "division") {
         const unitField = resolveFieldName(map.schemaOf(layer), "Unit") ?? "Unit";
         clauses.push(`${unitField} = '${crimeFilters.unit.replaceAll("'", "''")}'`);
       }
 
       const parentWhere = clauses.length ? clauses.join(" AND ") : "1=1";
+
+      // Prefer hosted admin table when Unit is set — geometry layers may lack Unit,
+      // while Division.csv / District.csv / Upazila.csv / Union.csv always have it.
+      let loaded: string[] = [];
+      if (crimeFilters.unit && level.id !== "division") {
+        try {
+          const table = map.findLayer(level.tableTitle);
+          if (table) {
+            const tableClauses: string[] = [
+              `Unit = '${crimeFilters.unit.replaceAll("'", "''")}'`,
+            ];
+            if (filters.division) {
+              tableClauses.push(`adm1_en = '${filters.division.replaceAll("'", "''")}'`);
+            }
+            if (filters.district && (level.id === "upazila" || level.id === "union")) {
+              tableClauses.push(`adm2_en = '${filters.district.replaceAll("'", "''")}'`);
+            }
+            if (filters.upazila && level.id === "union") {
+              tableClauses.push(`adm3_en = '${filters.upazila.replaceAll("'", "''")}'`);
+            }
+            const tw = tableClauses.join(" AND ");
+            const rows = await map.queryAttributes(table, {
+              where: tw,
+              outFields: [level.nameField],
+              returnGeometry: false,
+              returnDistinctValues: true,
+              num: 5000,
+            });
+            loaded = uniqueSorted(
+              rows.map((f) => String(f.attributes[level.nameField] ?? "")).filter(Boolean),
+            );
+          }
+        } catch {
+          loaded = [];
+        }
+      }
+
+      if (loaded.length) {
+        options[level.id] = loaded;
+        continue;
+      }
+
       try {
         const features = await map.queryAttributes(layer, {
           where: parentWhere,
