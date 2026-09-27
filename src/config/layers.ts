@@ -12,6 +12,8 @@
  * Indicator attributes live on hosted tables (not the geometry layers).
  * Join geometry layers to tables with `tableTitle` + `tableJoinFields`.
  * Crime_Data is joined by Unit (aggregated by year/month filters when set).
+ *
+ * Web map table titles use the .csv suffix (Division.csv, Crime_Data.csv, …).
  */
 
 export const LAYER_GROUPS = [
@@ -75,7 +77,7 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       boundary: "Division Boundary",
       chart: "Division Chart",
     },
-    tableTitle: "Division",
+    tableTitle: "Division.csv",
     tableJoinFields: ["adm1_en", "Unit"],
     minScale: 0,
     maxScale: 2_629_532,
@@ -94,7 +96,7 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       boundary: "District Boundary",
       chart: "District Chart",
     },
-    tableTitle: "District",
+    tableTitle: "District.csv",
     tableJoinFields: ["adm2_en", "Unit"],
     minScale: 2_629_532,
     maxScale: 689_316,
@@ -113,7 +115,7 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       boundary: "Upazila Boundary",
       chart: "Upazila Chart",
     },
-    tableTitle: "Upazila",
+    tableTitle: "Upazila.csv",
     tableJoinFields: ["adm3_en", "Unit"],
     minScale: 689_319,
     maxScale: 115_648,
@@ -127,12 +129,12 @@ export const ADMIN_LEVELS: AdminLevel[] = [
     codeField: "adm4_pcode",
     parentId: "upazila",
     parentNameField: "adm3_en",
-    groupTitle: "Union/Ward",
+    groupTitle: "Union",
     layerTitles: {
       boundary: "Union Boundary",
       chart: "Union Chart",
     },
-    tableTitle: "Union",
+    tableTitle: "Union.csv",
     tableJoinFields: ["adm4_en", "Unit", "Custom_Unit_Code"],
     minScale: 115_648,
     maxScale: 0,
@@ -142,7 +144,7 @@ export const ADMIN_LEVELS: AdminLevel[] = [
 
 /** Crime time-series hosted table (by Unit / Custom_Unit_Code / year / month). */
 export const CRIME_TABLE = {
-  title: "Crime_Data",
+  title: "Crime_Data.csv",
   joinFields: ["Unit", "Custom_Unit_Code"],
 } as const;
 
