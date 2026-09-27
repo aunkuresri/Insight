@@ -11,6 +11,7 @@
  *
  * Indicator attributes live on hosted tables (not the geometry layers).
  * Join geometry layers to tables with `tableTitle` + `tableJoinFields`.
+ * Crime_Data is joined by Unit (aggregated by year/month filters when set).
  */
 
 export const LAYER_GROUPS = [
@@ -145,6 +146,22 @@ export const CRIME_TABLE = {
   joinFields: ["Unit", "Custom_Unit_Code"],
 } as const;
 
+/** Calendar month order for filter dropdowns. */
+export const MONTH_ORDER = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+] as const;
+
 export function getAdminLevel(id: AdminLevelId): AdminLevel {
   const found = ADMIN_LEVELS.find((level) => level.id === id);
   if (!found) throw new Error(`Unknown admin level: ${id}`);
@@ -175,8 +192,19 @@ export const FILTER_KEYS: AdminLevelId[] = ["division", "district", "upazila", "
 
 export type LocationFilters = Record<AdminLevelId, string | null>;
 
+/** Crime_Data temporal / unit filters (independent of admin geography). */
+export type CrimeFilters = {
+  unit: string | null;
+  year: string | null;
+  month: string | null;
+};
+
 export function emptyFilters(): LocationFilters {
   return { division: null, district: null, upazila: null, union: null };
+}
+
+export function emptyCrimeFilters(): CrimeFilters {
+  return { unit: null, year: null, month: null };
 }
 
 export function deepestFilter(filters: LocationFilters): AdminLevel | null {
@@ -184,4 +212,16 @@ export function deepestFilter(filters: LocationFilters): AdminLevel | null {
     if (filters[level.id]) return level;
   }
   return null;
+}
+
+export function sortMonths(values: string[]): string[] {
+  const rank = new Map(MONTH_ORDER.map((m, i) => [m.toLowerCase(), i]));
+  return [...values].sort((a, b) => {
+    const ra = rank.get(a.toLowerCase());
+    const rb = rank.get(b.toLowerCase());
+    if (ra != null && rb != null) return ra - rb;
+    if (ra != null) return -1;
+    if (rb != null) return 1;
+    return a.localeCompare(b);
+  });
 }
