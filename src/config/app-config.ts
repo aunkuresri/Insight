@@ -7,14 +7,14 @@
 
 export const APP_CONFIG = {
   portalUrl: "https://dev.esribangladesh.com/portal",
-  webmapId: "f5a07bf1c93346968dfdde7699ab43c8",
+  webmapId: "07d336b23d78499ebc4b42759232de67",
   /** Set a registered OAuth app id to enable IdentityManager. Leave blank for public web maps. */
   oauthAppId: "RftqYktNS3HSPyy2",
   title: "Insight Hub Dashboard",
   subtitle: "Bangladesh Administrative Intelligence",
   /** Optional kicker above the title; leave empty to hide. */
   orgLabel: "",
-  defaultMetric: "Total_Incidents",
+  defaultMetric: "total_crime",
   defaultAnalyticsGroup: "Incident",
   rankingRows: 40,
   chartMaxIndicators: 10,
