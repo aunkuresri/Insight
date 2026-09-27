@@ -26,6 +26,10 @@ import {
 } from "@/lib/gis/table-join";
 import { uniqueSorted } from "@/lib/utils";
 import { buildBoundaryRenderer, buildChartRenderer, describeMethod, type AppliedLegend } from "@/lib/symbology/renderers";
+import {
+  fieldsMissingOnLayer,
+  materializeJoinedBoundaryRenderer,
+} from "@/lib/symbology/join-renderer";
 
 export type RankingRow = {
   name: string;
@@ -763,7 +767,24 @@ export const useAppStore = create<AppState>((set, get) => ({
                 aliases,
                 requestedScheme: symScheme,
               });
-        map.applyRenderer(layer, built.renderer);
+        // Indicator fields live on hosted tables, not geometry — classBreaks/field
+        // would paint everything default gray. Map joined values onto admin name field.
+        let rendererToApply = built.renderer;
+        if (symLayerGroup === "boundary") {
+          const layerFields = map.schemaOf(layer);
+          if (fieldsMissingOnLayer(layerFields, names)) {
+            const keyField =
+              resolveFieldName(layerFields, levelForLayer.nameField) ??
+              levelForLayer.nameField;
+            rendererToApply = materializeJoinedBoundaryRenderer({
+              renderer: built.renderer,
+              rows,
+              keyField,
+              valueFields: names,
+            });
+          }
+        }
+        map.applyRenderer(layer, rendererToApply);
         layer.visible = true;
         if (symLayerGroup === "chart") {
           const totalExpr = names
