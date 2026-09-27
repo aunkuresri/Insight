@@ -3,7 +3,7 @@
  * geometry layers (indicator fields live on hosted tables, not on polygons).
  *
  * classBreaks / valueExpression need real attributes on the feature layer.
- * We map each feature's admin name → class symbol as uniqueValue.
+ * We map each feature's admin name → class symbol as uniqueValue (field1).
  */
 
 import type { EsriRenderer } from "@/lib/symbology/renderers";
@@ -33,6 +33,25 @@ function defaultGraySymbol() {
   };
 }
 
+/** ArcGIS REST uniqueValue renderer keyed by admin name. */
+function uniqueValueRenderer(
+  keyField: string,
+  uniqueValueInfos: Array<Record<string, unknown>>,
+  defaultSymbol: unknown,
+  legendOptions?: unknown,
+): EsriRenderer {
+  return {
+    type: "uniqueValue",
+    // REST / fromJSON expects field1 (not only field)
+    field1: keyField,
+    field: keyField,
+    uniqueValueInfos,
+    defaultSymbol: defaultSymbol ?? defaultGraySymbol(),
+    defaultLabel: "No data",
+    legendOptions,
+  };
+}
+
 /**
  * True when every value field is missing from the layer schema
  * (data only available via table join).
@@ -47,8 +66,8 @@ export function fieldsMissingOnLayer(
 }
 
 /**
- * Materialize a boundary renderer so it colors features by admin name
- * using values from joined table rows.
+ * Always preferred for boundary symbology when values come from hosted tables.
+ * Materialize a boundary renderer so it colors features by admin name.
  */
 export function materializeJoinedBoundaryRenderer(args: {
   renderer: EsriRenderer;
@@ -130,14 +149,12 @@ function materializeClassBreaks(
     });
   }
 
-  return {
-    type: "uniqueValue",
-    field: keyField,
+  return uniqueValueRenderer(
+    keyField,
     uniqueValueInfos,
-    defaultSymbol: renderer.defaultSymbol ?? defaultGraySymbol(),
-    defaultLabel: "No data",
-    legendOptions: renderer.legendOptions,
-  };
+    renderer.defaultSymbol ?? defaultGraySymbol(),
+    renderer.legendOptions,
+  );
 }
 
 function materializeUniqueValue(
@@ -160,7 +177,12 @@ function materializeUniqueValue(
   }
 
   if (renderer.field && !renderer.valueExpression) {
-    return renderer;
+    return uniqueValueRenderer(
+      String(renderer.field),
+      infos as Array<Record<string, unknown>>,
+      renderer.defaultSymbol ?? defaultGraySymbol(),
+      renderer.legendOptions,
+    );
   }
 
   if (valueFields.length === 2) {
@@ -193,14 +215,12 @@ function materializeUniqueValue(
       const symbol = symbolByCode.get(code) ?? renderer.defaultSymbol ?? defaultGraySymbol();
       uniqueValueInfos.push({ value: key, symbol, label: key });
     }
-    return {
-      type: "uniqueValue",
-      field: keyField,
+    return uniqueValueRenderer(
+      keyField,
       uniqueValueInfos,
-      defaultSymbol: renderer.defaultSymbol ?? defaultGraySymbol(),
-      defaultLabel: "No data",
-      legendOptions: renderer.legendOptions,
-    };
+      renderer.defaultSymbol ?? defaultGraySymbol(),
+      renderer.legendOptions,
+    );
   }
 
   if (valueFields.length >= 3) {
@@ -226,14 +246,12 @@ function materializeUniqueValue(
         defaultGraySymbol();
       uniqueValueInfos.push({ value: key, symbol, label: key });
     }
-    return {
-      type: "uniqueValue",
-      field: keyField,
+    return uniqueValueRenderer(
+      keyField,
       uniqueValueInfos,
-      defaultSymbol: renderer.defaultSymbol ?? defaultGraySymbol(),
-      defaultLabel: "No data",
-      legendOptions: renderer.legendOptions,
-    };
+      renderer.defaultSymbol ?? defaultGraySymbol(),
+      renderer.legendOptions,
+    );
   }
 
   return renderer;
