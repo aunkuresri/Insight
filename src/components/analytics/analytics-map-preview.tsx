@@ -45,6 +45,8 @@ type PreviewLayer = {
   popupEnabled?: boolean;
   outFields?: string[] | string;
   queryExtent?: (query: Record<string, unknown>) => Promise<{ extent: unknown; count: number }>;
+  fields?: Array<{ name: string }>;
+  refresh?: () => void;
 };
 
 type PreviewWebMap = {
@@ -53,19 +55,50 @@ type PreviewWebMap = {
   allLayers: { toArray: () => PreviewLayer[] };
 };
 
-function applyFiltersToPreview(webmap: PreviewWebMap, filters: LocationFilters): void {
-  for (const level of ADMIN_LEVELS) {
-    const where = whereForLevel(level, filters) || "1=1";
-    const expression = where === "1=1" ? "1=1" : where;
+/**
+ * Same filter rules as main map:
+ * - Admin cascade (Division → District → Upazila → Union)
+ * - Optional Unit on the expression when the layer has a Unit field
+ * - Hide coarser Boundary/Chart layers when a finer filter is selected
+ *   (e.g. Union selected → hide full Upazila polygon)
+ */
+function applyFiltersToPreview(
+  webmap: PreviewWebMap,
+  filters: LocationFilters,
+  unit?: string | null,
+): void {
+  const unitTrim = unit?.trim() || null;
+  const levelOrder = ADMIN_LEVELS.map((l) => l.id);
+  const deepestIdx = [...levelOrder]
+    .map((id, i) => (filters[id] ? i : -1))
+    .filter((i) => i >= 0)
+    .reduce((a, b) => Math.max(a, b), -1);
+
+  for (let li = 0; li < ADMIN_LEVELS.length; li++) {
+    const level = ADMIN_LEVELS[li]!;
+    const hideCoarser = deepestIdx >= 0 && li < deepestIdx;
+
     for (const group of ["boundary", "chart"] as const) {
       const title = level.layerTitles[group].trim().toLowerCase();
       const layer = webmap.allLayers
         .toArray()
         .find((l) => (l.title || "").trim().toLowerCase() === title);
       if (!layer) continue;
+
+      let expression: string;
+      if (hideCoarser) {
+        expression = "1=0";
+      } else {
+        const hasUnit =
+          Array.isArray(layer.fields) &&
+          layer.fields.some((f) => (f.name || "").toLowerCase() === "unit");
+        expression = whereForLevel(level, filters, hasUnit ? unitTrim : null) || "1=1";
+        if (!expression) expression = "1=1";
+      }
+
       layer.definitionExpression = expression;
       try {
-        (layer as { refresh?: () => void }).refresh?.();
+        layer.refresh?.();
       } catch {
         /* optional */
       }
@@ -129,9 +162,10 @@ export function AnalyticsMapPreview() {
       previewView: PreviewView,
       previewMap: PreviewWebMap,
       filters: LocationFilters,
+      unit?: string | null,
     ) => {
       const deepest = [...ADMIN_LEVELS].reverse().find((level) => filters[level.id]);
-      if (!deepest) {
+      if (!deepest && !(unit && unit.trim())) {
         const main = getMapController();
         if (main?.view) {
           try {
@@ -146,12 +180,20 @@ export function AnalyticsMapPreview() {
         }
         return;
       }
-      const title = deepest.layerTitles.boundary.trim().toLowerCase();
+      const targetLevel =
+        deepest ?? ADMIN_LEVELS.find((l) => l.id === "district") ?? ADMIN_LEVELS[0]!;
+      const title = targetLevel.layerTitles.boundary.trim().toLowerCase();
       const layer = previewMap.allLayers
         .toArray()
         .find((l) => (l.title || "").trim().toLowerCase() === title);
       if (!layer?.queryExtent) return;
-      const where = whereForLevel(deepest, filters) || "1=1";
+
+      const hasUnit =
+        Array.isArray(layer.fields) &&
+        layer.fields.some((f) => (f.name || "").toLowerCase() === "unit");
+      const where =
+        whereForLevel(targetLevel, filters, hasUnit ? unit : null) || "1=1";
+
       try {
         const result = await layer.queryExtent({ where, returnGeometry: true });
         if (result.count > 0 && result.extent) {
@@ -208,7 +250,6 @@ export function AnalyticsMapPreview() {
           portalItem: { id: config.webmapId, portal: { url: config.portalUrl } },
         });
 
-        // Optional: inherit viewpoint from main map if it is already ready.
         const main = getMapController();
         const viewpoint = main?.view
           ? (main.view as { viewpoint: { clone: () => unknown } }).viewpoint.clone()
@@ -237,11 +278,9 @@ export function AnalyticsMapPreview() {
           return;
         }
 
-        // Apply current store filters directly (does not need main map layers).
-        const filters = useAppStore.getState().filters;
-        applyFiltersToPreview(webmap, filters);
+        const store = useAppStore.getState();
+        applyFiltersToPreview(webmap, store.filters, store.crimeFilters.unit);
 
-        // Best-effort: copy renderers from main map when available.
         try {
           const ctrl = getMapController();
           if (ctrl?.view) {
@@ -375,20 +414,21 @@ export function AnalyticsMapPreview() {
           }),
         );
 
-        // Zoom to active filters if any
-        await zoomPreviewToFilters(view, webmap, filters);
+        await zoomPreviewToFilters(view, webmap, store.filters, store.crimeFilters.unit);
 
         applyScaleToStore(view.scale);
         onSettled();
 
         let prevFilters = useAppStore.getState().filters;
+        let prevUnit = useAppStore.getState().crimeFilters.unit;
         let prevSel = useAppStore.getState().selectionGeometry;
         unsubStore = useAppStore.subscribe((state) => {
           if (cancelled || !view || !webmap) return;
-          if (state.filters !== prevFilters) {
+          if (state.filters !== prevFilters || state.crimeFilters.unit !== prevUnit) {
             prevFilters = state.filters;
-            applyFiltersToPreview(webmap, state.filters);
-            void zoomPreviewToFilters(view, webmap, state.filters);
+            prevUnit = state.crimeFilters.unit;
+            applyFiltersToPreview(webmap, state.filters, state.crimeFilters.unit);
+            void zoomPreviewToFilters(view, webmap, state.filters, state.crimeFilters.unit);
           }
           if (!state.selectionGeometry && prevSel) {
             clearLocalHighlight();
