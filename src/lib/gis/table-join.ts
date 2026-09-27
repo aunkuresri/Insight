@@ -5,8 +5,9 @@
  * Crime_Data). Geometry layers provide polygons and admin names; this module
  * loads table rows (cached) and merges them onto layer features by join keys.
  *
- * Crime_Data is aggregated by Unit. When year/month filters are set, only matching
- * rows are summed; otherwise all periods are aggregated per Unit.
+ * Crime_Data is aggregated by Unit / Custom_Unit_Code. When year/month filters
+ * are set, only matching rows are summed; otherwise all periods are aggregated.
+ * Join to geometry prefers Custom_Unit_Code (names differ: DMP vs Dhaka City Corp).
  */
 
 import {
@@ -43,7 +44,6 @@ function normalizeKeyPart(value: unknown): string {
     .toLowerCase();
 }
 
-/** Build a stable join key from the first N non-empty join fields present. */
 export function buildJoinKey(
   attrs: Record<string, unknown>,
   joinFields: string[],
@@ -57,7 +57,6 @@ export function buildJoinKey(
   return parts.join("|");
 }
 
-/** Alternate keys using single fields (name-only or Unit-only) for soft matching. */
 export function buildJoinKeyFallbacks(
   attrs: Record<string, unknown>,
   joinFields: string[],
@@ -90,15 +89,27 @@ export type MapLike = {
   ) => Promise<EsriFeature[]>;
 };
 
+function normalizeTableTitle(title: string): string {
+  return title
+    .trim()
+    .toLowerCase()
+    .replace(/\.csv$/i, "")
+    .replace(/[\s_\-]+/g, "");
+}
+
 function matchTableLayer(map: MapLike, title: string): EsriLayer | null {
   const wanted = title.trim().toLowerCase();
+  const wantedNorm = normalizeTableTitle(title);
   const exact = map.findLayer(title);
   if (exact) return exact;
+  const alt = wanted.endsWith(".csv") ? wanted.slice(0, -4) : `${wanted}.csv`;
+  const altHit = map.findLayer(alt);
+  if (altHit) return altHit;
   for (const layer of map.featureLayers()) {
     const t = (layer.title || "").trim().toLowerCase();
-    if (t === wanted) return layer;
+    if (t === wanted || t === alt) return layer;
     if (t === `${wanted} table` || t === `table ${wanted}`) return layer;
-    if (t.replace(/[\s_]/g, "") === wanted.replace(/[\s_]/g, "")) return layer;
+    if (normalizeTableTitle(t) === wantedNorm) return layer;
   }
   return null;
 }
@@ -180,10 +191,14 @@ function rowMatchesCrimeFilters(
   unitSet?: Set<string> | null,
 ): boolean {
   const unit = String(attrGet(row, "Unit") ?? "").trim();
+  const code = String(attrGet(row, "Custom_Unit_Code") ?? "").trim();
   if (filters?.unit) {
-    if (unit.toLowerCase() !== filters.unit.trim().toLowerCase()) return false;
+    const f = filters.unit.trim().toLowerCase();
+    if (unit.toLowerCase() !== f && code.toLowerCase() !== f) return false;
   } else if (unitSet && unitSet.size) {
-    if (!unitSet.has(unit.toLowerCase())) return false;
+    if (!unitSet.has(unit.toLowerCase()) && !(code && unitSet.has(code.toLowerCase()))) {
+      return false;
+    }
   }
   if (filters?.year) {
     const y = String(attrGet(row, "year") ?? "").trim();
@@ -205,7 +220,6 @@ export async function queryJoinedAttributes(options: {
   orderByFields?: string[];
   num?: number;
   geometry?: unknown | null;
-  /** When set, filter admin table rows by Unit. */
   unitFilter?: string | null;
 }): Promise<Array<Record<string, unknown>>> {
   const { map, level, layer, where, outFields, orderByFields, num, geometry, unitFilter } = options;
@@ -320,7 +334,6 @@ export async function schemaForLevel(
   return Array.from(byLower.values());
 }
 
-/** Distinct Unit / year / month values from Crime_Data for filter dropdowns. */
 export async function loadCrimeFilterOptions(map: MapLike): Promise<{
   units: string[];
   years: string[];
@@ -347,16 +360,33 @@ export async function loadCrimeFilterOptions(map: MapLike): Promise<{
   };
 }
 
-/**
- * Aggregate Crime_Data by Unit.
- * - No year/month filter → sum all periods per Unit.
- * - Year and/or month set → only matching rows.
- * - Optional unit filter / unit set further restricts rows.
- */
+/** Admin Unit names for Unit filter, restricted by Division when set. */
+export async function loadCascadedUnitOptions(
+  map: MapLike,
+  division: string | null,
+): Promise<string[]> {
+  const table = findAdminTable(map, "division") ?? findAdminTable(map, "district");
+  if (!table) {
+    const crime = await loadCrimeFilterOptions(map);
+    return crime.units;
+  }
+  const { rows } = await loadTableRows(map, table);
+  const units = new Set<string>();
+  const divWanted = division ? division.trim().toLowerCase() : null;
+  for (const row of rows) {
+    if (divWanted) {
+      const d = String(attrGet(row, "adm1_en") ?? "").trim().toLowerCase();
+      if (d !== divWanted) continue;
+    }
+    const u = String(attrGet(row, "Unit") ?? "").trim();
+    if (u) units.add(u);
+  }
+  return [...units].sort((a, b) => a.localeCompare(b));
+}
+
 export async function queryCrimeAggregates(options: {
   map: MapLike;
   fieldNames: string[];
-  /** Explicit unit list from geography selection (case-insensitive). */
   units?: string[] | null;
   crimeFilters?: Partial<CrimeFilters> | null;
 }): Promise<{
@@ -382,12 +412,13 @@ export async function queryCrimeAggregates(options: {
     if (!rowMatchesCrimeFilters(row, options.crimeFilters, unitSet)) continue;
 
     const unit = String(attrGet(row, "Unit") ?? "").trim();
-    const key = unit.toLowerCase() || "_";
+    const code = String(attrGet(row, "Custom_Unit_Code") ?? "").trim();
+    const key = (code || unit).toLowerCase() || "_";
     let agg = byUnitMap.get(key);
     if (!agg) {
       agg = {
         Unit: unit,
-        Custom_Unit_Code: attrGet(row, "Custom_Unit_Code"),
+        Custom_Unit_Code: code || attrGet(row, "Custom_Unit_Code"),
       };
       for (const name of options.fieldNames) agg[name] = 0;
       byUnitMap.set(key, agg);
@@ -408,8 +439,9 @@ export async function queryCrimeAggregates(options: {
 }
 
 /**
- * Join Crime_Data aggregates (by Unit) onto geometry layer features.
- * Used for symbology / ranking when Crime indicator fields are selected.
+ * Join Crime_Data aggregates onto geometry features.
+ * Matches primarily by Custom_Unit_Code, then by Unit name.
+ * Crime field values are coerced to numbers for symbology.
  */
 export async function queryJoinedCrimeAttributes(options: {
   map: MapLike;
@@ -419,7 +451,6 @@ export async function queryJoinedCrimeAttributes(options: {
   where?: string;
   geometry?: unknown | null;
   crimeFilters?: Partial<CrimeFilters> | null;
-  /** Extra units from geography (AND with crimeFilters.unit). */
   units?: string[] | null;
   orderByFields?: string[];
   num?: number;
@@ -430,10 +461,13 @@ export async function queryJoinedCrimeAttributes(options: {
     units: options.units,
     crimeFilters: options.crimeFilters,
   });
-  const byUnit = new Map<string, Record<string, unknown>>();
+  const byCode = new Map<string, Record<string, unknown>>();
+  const byUnitName = new Map<string, Record<string, unknown>>();
   for (const row of crime.byUnit) {
+    const code = String(row.Custom_Unit_Code ?? "").trim().toLowerCase();
     const u = String(row.Unit ?? "").trim().toLowerCase();
-    if (u) byUnit.set(u, row);
+    if (code) byCode.set(code, row);
+    if (u) byUnitName.set(u, row);
   }
 
   const layerFeatures = await options.map.queryAttributes(options.layer, {
@@ -446,22 +480,32 @@ export async function queryJoinedCrimeAttributes(options: {
 
   let merged = layerFeatures.map((f) => {
     const attrs = { ...(f.attributes ?? {}) };
+    const code = String(attrGet(attrs, "Custom_Unit_Code") ?? "").trim().toLowerCase();
     const unit = String(attrGet(attrs, "Unit") ?? "").trim().toLowerCase();
-    const hit = unit ? byUnit.get(unit) : undefined;
-    if (hit) {
-      return { ...attrs, ...hit };
-    }
-    // No crime row for this feature — zero crime fields so renderers still work.
+    const hit =
+      (code ? byCode.get(code) : undefined) ||
+      (unit ? byUnitName.get(unit) : undefined);
     const next = { ...attrs };
-    for (const name of options.fieldNames) {
-      if (next[name] == null) next[name] = 0;
+    if (hit) {
+      for (const name of options.fieldNames) {
+        const n = Number(attrGet(hit, name));
+        next[name] = Number.isFinite(n) ? n : 0;
+      }
+    } else {
+      for (const name of options.fieldNames) {
+        next[name] = 0;
+      }
     }
     return next;
   });
 
   if (options.crimeFilters?.unit) {
     const u = options.crimeFilters.unit.trim().toLowerCase();
-    merged = merged.filter((r) => normalizeKeyPart(attrGet(r, "Unit")) === u);
+    merged = merged.filter((r) => {
+      const unit = normalizeKeyPart(attrGet(r, "Unit"));
+      const code = normalizeKeyPart(attrGet(r, "Custom_Unit_Code"));
+      return unit === u || code === u;
+    });
   }
 
   if (options.orderByFields?.length) {
@@ -484,7 +528,6 @@ export async function queryJoinedCrimeAttributes(options: {
   return merged;
 }
 
-/** Collect Unit values from the admin table for features matching the layer where. */
 export async function unitsForLevelSelection(options: {
   map: MapLike;
   level: AdminLevel;
