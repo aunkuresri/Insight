@@ -530,6 +530,15 @@ export class MapController {
    */
   async applyFilters(filters: LocationFilters, unit?: string | null): Promise<void> {
     const unitTrim = unit?.trim() || null;
+    // Deepest selected admin filter (union > upazila > district > division).
+    // Coarser boundary/chart layers are hidden so e.g. selecting a Union does not
+    // leave the full Upazila polygon visible underneath.
+    const levelOrder = ADMIN_LEVELS.map((l) => l.id);
+    const deepestIdx = [...levelOrder]
+      .map((id, i) => (filters[id] ? i : -1))
+      .filter((i) => i >= 0)
+      .reduce((a, b) => Math.max(a, b), -1);
+
     // Pre-load name lists per level when Unit is set but may not exist on geometry.
     const namesByLevel = new Map<string, string[]>();
     if (unitTrim) {
@@ -543,28 +552,39 @@ export class MapController {
       }
     }
 
-    for (const level of ADMIN_LEVELS) {
+    for (let li = 0; li < ADMIN_LEVELS.length; li++) {
+      const level = ADMIN_LEVELS[li]!;
+      // Hide coarser levels when a finer filter is active (e.g. hide Upazila when Union is set).
+      const hideCoarser = deepestIdx >= 0 && li < deepestIdx;
+
       for (const group of ["boundary", "chart"] as LayerGroupId[]) {
         const layer = this.findLayer(level.layerTitles[group]);
         if (!layer) continue;
-        const schema = this.schemaOf(layer);
-        const hasUnit = schema.some((f) => f.name.toLowerCase() === "unit");
-        let expression = whereForLevel(level, filters, hasUnit ? unitTrim : null) || "1=1";
-        if (unitTrim && !hasUnit) {
-          const names = namesByLevel.get(level.id) ?? [];
-          if (names.length) {
-            const nameField = level.nameField;
-            const inList = names
-              .map((n) => `'${n.replaceAll("'", "''")}'`)
-              .join(",");
-            const nameClause = `${nameField} IN (${inList})`;
-            expression =
-              expression && expression !== "1=1"
-                ? `(${expression}) AND (${nameClause})`
-                : nameClause;
+
+        let expression: string;
+        if (hideCoarser) {
+          expression = "1=0";
+        } else {
+          const schema = this.schemaOf(layer);
+          const hasUnit = schema.some((f) => f.name.toLowerCase() === "unit");
+          expression = whereForLevel(level, filters, hasUnit ? unitTrim : null) || "1=1";
+          if (unitTrim && !hasUnit) {
+            const names = namesByLevel.get(level.id) ?? [];
+            if (names.length) {
+              const nameField = level.nameField;
+              const inList = names
+                .map((n) => `'${n.replaceAll("'", "''")}'`)
+                .join(",");
+              const nameClause = `${nameField} IN (${inList})`;
+              expression =
+                expression && expression !== "1=1"
+                  ? `(${expression}) AND (${nameClause})`
+                  : nameClause;
+            }
           }
+          if (!expression) expression = "1=1";
         }
-        if (!expression) expression = "1=1";
+
         layer.definitionExpression = expression;
         try {
           (layer as { refresh?: () => void }).refresh?.();
