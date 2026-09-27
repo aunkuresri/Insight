@@ -564,26 +564,49 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({
         toast: {
           kind: "info",
-          message: "That field is already used in ranking.",
+          message: "That indicator is already used in another column. Choose a different field.",
         },
       });
       return;
     }
     const next = [...rankingColumns];
+    while (next.length <= index) next.push("");
     next[index] = fieldId;
-    set({ rankingColumns: next, analyticsMetric: next[0] ?? get().analyticsMetric });
+    const cleaned = next.filter(Boolean).slice(0, RANKING_COLUMN_COUNT);
+    set({
+      rankingColumns: cleaned,
+      analyticsMetric: cleaned[0] ?? get().analyticsMetric,
+    });
     void get().refreshAnalytics();
   },
   setLeftOpen: (open) => set({ leftOpen: open }),
   setRightOpen: (open) => set({ rightOpen: open }),
-  setSymLayerGroup: (id) => set({ symLayerGroup: id }),
+  setSymLayerGroup: (id) => {
+    if (get().symLayerGroup === id) return;
+    set({ symLayerGroup: id });
+  },
   setSymAdminLevel: (id) => set({ symAdminLevel: id }),
   setSymBrowseGroup: (id) => set({ symBrowseGroup: id }),
   toggleSymField: (id) => {
     const { symLayerGroup, symFieldsByGroup } = get();
     const current = symFieldsByGroup[symLayerGroup] ?? [];
-    const next = current.includes(id) ? current.filter((f) => f !== id) : [...current, id];
-    set({ symFieldsByGroup: { ...symFieldsByGroup, [symLayerGroup]: next } });
+    const max = symLayerGroup === "chart" ? getAppConfig().chartMaxIndicators : 12;
+    let next: string[];
+    if (current.includes(id)) {
+      next = current.filter((f) => f !== id);
+    } else {
+      if (current.length >= max) {
+        set({ toast: { kind: "info", message: `Select at most ${max} indicators for this method.` } });
+        return;
+      }
+      next = [...current, id];
+    }
+    set({
+      symFieldsByGroup: {
+        ...symFieldsByGroup,
+        [symLayerGroup]: next,
+      },
+    });
   },
   removeSymField: (id) => {
     const { symLayerGroup, symFieldsByGroup } = get();
@@ -598,17 +621,204 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSymScheme: (scheme) => set({ symScheme: scheme }),
   setSymSizeField: (id) => set({ symSizeField: id }),
   applySymbology: async () => {
-    /* preserved - full implementation continues in file from artifact if truncated */
+    const map = getMapController();
+    if (!map) return;
+    const { symLayerGroup, symFieldsByGroup, symScheme, symSizeField } = get();
+    const symFields = symFieldsByGroup[symLayerGroup] ?? [];
+    const symAdminLevel = "all" as const;
+    if (!symFields.length) {
+      set({ toast: { kind: "info", message: "Select at least one indicator field." } });
+      return;
+    }
+    set({ symApplying: true });
+    try {
+      const layers = map.layersFor(symLayerGroup, symAdminLevel);
+      if (!layers.length) throw new Error("No matching web map layers were found for that group / level.");
+      let lastLegend: AppliedLegend | null = null;
+      for (const layer of layers) {
+        const levelForLayer =
+          ADMIN_LEVELS.find(
+            (l) =>
+              l.layerTitles.boundary.toLowerCase() === (layer.title || "").toLowerCase() ||
+              l.layerTitles.chart.toLowerCase() === (layer.title || "").toLowerCase(),
+          ) ?? getAdminLevel(get().currentLevel());
+        const schema: FieldInfo[] = await schemaForLevel(map, levelForLayer, layer);
+        const resolved = symFields
+          .map((id) => {
+            const info = resolveField(schema, id);
+            return info ? { id, name: info.name, label: labelForField(id) } : null;
+          })
+          .filter(Boolean) as Array<{ id: string; name: string; label: string }>;
+        if (!resolved.length) {
+          const crimeIds = new Set(
+            (INDICATOR_GROUPS.find((g) => g.id === "Crimes")?.fields ?? []).map((f) => f.id),
+          );
+          const asCrime = symFields.filter((id) => crimeIds.has(id));
+          if (!asCrime.length) {
+            throw new Error(
+              `None of the selected fields exist on "${layer.title}" or its hosted table "${levelForLayer.tableTitle}".`,
+            );
+          }
+          for (const id of asCrime) {
+            resolved.push({ id, name: id, label: labelForField(id) });
+          }
+        }
+        const aliases = Object.fromEntries(resolved.map((f) => [f.name, f.label]));
+        const names = resolved.map((f) => f.name);
+        const sizeResolved = symSizeField ? resolveField(schema, symSizeField) : null;
+        const queryFields = sizeResolved ? [...new Set([...names, sizeResolved.name])] : names;
+        const crimeFieldIds = new Set(
+          (INDICATOR_GROUPS.find((g) => g.id === "Crimes")?.fields ?? []).map((f) => f.id),
+        );
+        const useCrimeJoin = resolved.some((f) => crimeFieldIds.has(f.id));
+        const { crimeFilters } = get();
+        let geoUnits: string[] | null = null;
+        try {
+          geoUnits = await unitsForLevelSelection({
+            map,
+            level: levelForLayer,
+            layer,
+            where: layer.definitionExpression || "1=1",
+          });
+        } catch {
+          geoUnits = null;
+        }
+        const rows = useCrimeJoin
+          ? await queryJoinedCrimeAttributes({
+              map,
+              level: levelForLayer,
+              layer,
+              fieldNames: names,
+              where: layer.definitionExpression || "1=1",
+              crimeFilters,
+              units: crimeFilters.unit
+                ? [crimeFilters.unit]
+                : geoUnits?.length
+                  ? geoUnits
+                  : null,
+            })
+          : await queryJoinedAttributes({
+              map,
+              level: levelForLayer,
+              layer,
+              outFields: queryFields,
+              unitFilter: crimeFilters.unit,
+            });
+        const built =
+          symLayerGroup === "chart"
+            ? buildChartRenderer({
+                rows,
+                fields: names,
+                aliases,
+                requestedScheme: symScheme,
+                sizeField: sizeResolved?.name,
+                sizeLabel: sizeResolved ? labelForField(symSizeField) : null,
+              })
+            : buildBoundaryRenderer({
+                rows,
+                fields: names,
+                aliases,
+                requestedScheme: symScheme,
+              });
+        map.applyRenderer(layer, built.renderer);
+        layer.visible = true;
+        if (symLayerGroup === "chart") {
+          const totalExpr = names
+            .map((f) => `When(IsEmpty($feature[${JSON.stringify(f)}]),0,Max($feature[${JSON.stringify(f)}],0))`)
+            .join(" + ");
+          const expressionInfos = names.map((f, i) => {
+            const label = aliases[f] ?? f;
+            const fRef = `$feature[${JSON.stringify(f)}]`;
+            return {
+              name: `slice_${i}`,
+              title: label,
+              expression: `
+                var v = When(IsEmpty(${fRef}), 0, Max(${fRef}, 0));
+                var t = ${totalExpr};
+                var pct = IIF(t == 0, 0, Round(100 * v / t, 1));
+                return Text(v) + " (" + Text(pct) + "%)";
+              `,
+            };
+          });
+          const nameFld = schema.find((s) => /adm[1-4]_en/i.test(s.name))?.name;
+          layer.popupTemplate = {
+            title: nameFld ? `{${nameFld}}` : layer.title || "Chart",
+            expressionInfos,
+            content: [
+              {
+                type: "fields",
+                fieldInfos: expressionInfos.map((e) => ({
+                  fieldName: `expression/${e.name}`,
+                  label: e.title,
+                })),
+              },
+            ],
+          };
+          layer.popupEnabled = true;
+          layer.outFields = ["*"];
+        }
+        lastLegend = built.legend;
+      }
+      set({
+        applied: { ...get().applied, [symLayerGroup]: lastLegend },
+        symApplying: false,
+        toast: {
+          kind: "success",
+          message: lastLegend
+            ? `${lastLegend.method} applied to ${symLayerGroup} layers.`
+            : "Symbology applied.",
+        },
+      });
+      map.syncLegendFilter?.(get().applied);
+    } catch (err) {
+      set({
+        symApplying: false,
+        toast: {
+          kind: "danger",
+          message: err instanceof Error ? err.message : "Symbology apply failed.",
+        },
+      });
+    }
   },
-  resetSymbology: () => {},
-  zoomToLevel: async () => {},
-  zoomToName: async () => {},
-  clearRankingSelection: () => {},
-  setMapSelection: (name, geometry, info) => {
-    set({ selectionName: name, selectionGeometry: geometry, selectionInfo: info ?? null });
+  resetSymbology: (group) => {
+    const map = getMapController();
+    const target = group ?? get().symLayerGroup;
+    if (map) map.resetRenderers(target);
+    const applied = { ...get().applied, [target]: null };
+    set({
+      applied,
+      symFieldsByGroup: { ...get().symFieldsByGroup, [target]: [] },
+      toast: { kind: "info", message: `${target} symbology reset.` },
+    });
+    map?.syncLegendFilter?.(applied);
+  },
+  zoomToLevel: async (level) => {
+    const map = getMapController();
+    if (map && typeof (map as { zoomToLevel?: (l: AdminLevelId) => Promise<void> }).zoomToLevel === "function") {
+      await (map as { zoomToLevel: (l: AdminLevelId) => Promise<void> }).zoomToLevel(level);
+    }
+  },
+  zoomToName: async (name) => {
+    const map = getMapController();
+    if (map && typeof (map as { zoomToName?: (l: AdminLevelId, n: string) => Promise<void> }).zoomToName === "function") {
+      await (map as { zoomToName: (l: AdminLevelId, n: string) => Promise<void> }).zoomToName(get().currentLevel(), name);
+    }
+  },
+  clearRankingSelection: () => {
+    getMapController()?.clearHighlight?.();
+  },
+  setMapSelection: (name, geometry, info = null) => {
+    set({
+      selectionName: name,
+      selectionGeometry: geometry,
+      selectionInfo: name ? info ?? null : null,
+    });
+    void get().refreshAnalytics();
   },
   clearMapSelection: () => {
     set({ selectionName: null, selectionGeometry: null, selectionInfo: null });
+    getMapController()?.clearHighlight?.();
+    void get().refreshAnalytics();
   },
   showToast: (toast) => set({ toast }),
 }));
