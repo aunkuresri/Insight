@@ -202,6 +202,12 @@ export class MapController {
     visible: boolean;
   } | null = null;
 
+  /** Client-side FeatureLayers with joined indicator attrs for pie charts. */
+  private joinedChartLayers = new Map<
+    string,
+    { layer: EsriLayer; originalId: string; originalVisible: boolean }
+  >();
+
   private initialViewpoint: unknown = null;
   private handles: Array<{ remove: () => void }> = [];
   private highlightHandle: { remove: () => void } | null = null;
@@ -1125,6 +1131,176 @@ export class MapController {
     }
   }
 
+  /** Remove client-side joined chart layers and restore original chart visibility. */
+  clearJoinedChartLayers(): void {
+    if (!this.webmap) {
+      this.joinedChartLayers.clear();
+      return;
+    }
+    for (const [, entry] of this.joinedChartLayers) {
+      try {
+        (this.webmap.layers as { remove?: (l: unknown) => void }).remove?.(entry.layer);
+      } catch {
+        /* ignore */
+      }
+      try {
+        const orig = this.findLayerById(entry.originalId);
+        if (orig) orig.visible = entry.originalVisible;
+      } catch {
+        /* ignore */
+      }
+    }
+    this.joinedChartLayers.clear();
+  }
+
+  private findLayerById(id: string): EsriLayer | null {
+    if (!this.webmap) return null;
+    for (const layer of this.featureLayers()) {
+      if (layer.id === id) return layer;
+    }
+    return null;
+  }
+
+  /**
+   * Apply a pie-chart (or any) renderer using joined table values.
+   * Builds a client-side FeatureLayer so attributes exist on features.
+   */
+  async applyJoinedChartRenderer(options: {
+    layer: EsriLayer;
+    rendererJson: EsriRenderer;
+    rows: Array<Record<string, unknown>>;
+    keyField: string;
+    valueFields: string[];
+  }): Promise<void> {
+    if (!this.modules || !this.webmap) return;
+    const { layer, rendererJson, rows, keyField, valueFields } = options;
+
+    // Index joined rows by admin name
+    const byKey = new Map<string, Record<string, unknown>>();
+    for (const row of rows) {
+      const raw = row[keyField] ?? row[keyField.toLowerCase()];
+      // case-insensitive key lookup
+      let key = "";
+      for (const [k, v] of Object.entries(row)) {
+        if (k.toLowerCase() === keyField.toLowerCase()) {
+          key = String(v ?? "").trim();
+          break;
+        }
+      }
+      if (!key && raw != null) key = String(raw).trim();
+      if (key) byKey.set(key.toLowerCase(), row);
+    }
+
+    const where = layer.definitionExpression || "1=1";
+    const features = await this.queryAttributes(layer, {
+      where,
+      outFields: ["*"],
+      returnGeometry: true,
+      num: 50_000,
+    });
+
+    const oidField = layer.objectIdField || "OBJECTID";
+    const graphics: unknown[] = [];
+    let oid = 1;
+    for (const f of features) {
+      const attrs = { ...(f.attributes ?? {}) };
+      let name = "";
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k.toLowerCase() === keyField.toLowerCase()) {
+          name = String(v ?? "").trim();
+          break;
+        }
+      }
+      const hit = name ? byKey.get(name.toLowerCase()) : undefined;
+      const merged: Record<string, unknown> = { ...attrs, [oidField]: oid++ };
+      for (const vf of valueFields) {
+        let val: unknown = 0;
+        if (hit) {
+          if (vf in hit) val = hit[vf];
+          else {
+            for (const [k, v] of Object.entries(hit)) {
+              if (k.toLowerCase() === vf.toLowerCase()) {
+                val = v;
+                break;
+              }
+            }
+          }
+        }
+        const n = Number(val);
+        merged[vf] = Number.isFinite(n) ? n : 0;
+      }
+      if (name) merged[keyField] = name;
+      graphics.push({
+        geometry: f.geometry,
+        attributes: merged,
+      });
+    }
+
+    // Remove previous joined layer for this source
+    const prev = this.joinedChartLayers.get(layer.id);
+    if (prev) {
+      try {
+        (this.webmap.layers as { remove?: (l: unknown) => void }).remove?.(prev.layer);
+      } catch {
+        /* ignore */
+      }
+      this.joinedChartLayers.delete(layer.id);
+    }
+
+    const FeatureLayerMod = await import("@arcgis/core/layers/FeatureLayer.js");
+    const FeatureLayer = (FeatureLayerMod as { default: new (p: unknown) => EsriLayer }).default;
+
+    const fields: Array<{ name: string; type: string; alias?: string }> = [
+      { name: oidField, type: "oid" },
+      { name: keyField, type: "string" },
+    ];
+    for (const vf of valueFields) {
+      fields.push({ name: vf, type: "double", alias: vf });
+    }
+    // Keep common admin fields if present
+    for (const af of ["adm1_en", "adm2_en", "adm3_en", "adm4_en", "Unit", "Custom_Unit_Code"]) {
+      if (!fields.some((f) => f.name === af)) {
+        fields.push({ name: af, type: "string" });
+      }
+    }
+
+    const geomType =
+      (layer as { geometryType?: string }).geometryType ||
+      (features[0]?.geometry as { type?: string } | undefined)?.type ||
+      "polygon";
+
+    const renderer = this.modules.jsonUtils.fromJSON(rendererJson);
+    const client = new FeatureLayer({
+      source: graphics,
+      objectIdField: oidField,
+      fields,
+      geometryType: geomType === "point" || geomType === "polygon" || geomType === "polyline" ? geomType : "polygon",
+      spatialReference: (features[0]?.geometry as { spatialReference?: unknown } | undefined)?.spatialReference,
+      renderer,
+      title: `${layer.title || "Chart"} (data)`,
+      listMode: "hide",
+      popupEnabled: true,
+      outFields: ["*"],
+      opacity: layer.opacity ?? 1,
+      minScale: layer.minScale ?? 0,
+      maxScale: layer.maxScale ?? 0,
+    });
+
+    const originalVisible = layer.visible;
+    layer.visible = false;
+
+    (this.webmap.layers as { add?: (l: unknown) => void }).add?.(client);
+    this.joinedChartLayers.set(layer.id, {
+      layer: client,
+      originalId: layer.id,
+      originalVisible,
+    });
+
+    if (!this.originalRenderers.has(layer.id)) {
+      this.originalRenderers.set(layer.id, layer.renderer ?? null);
+    }
+  }
+
   applyRenderer(layer: EsriLayer, rendererJson: EsriRenderer): void {
     if (!this.modules) return;
     if (!this.originalRenderers.has(layer.id)) {
@@ -1147,6 +1323,7 @@ export class MapController {
   resetRenderers(group?: LayerGroupId): void {
     if (!group || group === "chart") {
       this.clearChartCallouts();
+      this.clearJoinedChartLayers();
     }
     for (const layer of this.featureLayers()) {
       if (group) {
