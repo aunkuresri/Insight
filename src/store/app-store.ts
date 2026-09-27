@@ -679,6 +679,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     set({ symApplying: true });
     try {
+      // Clear previous client-side chart layers when re-applying
+      if (symLayerGroup === "chart") {
+        (map as { clearJoinedChartLayers?: () => void }).clearJoinedChartLayers?.();
+      }
       const layers = map.layersFor(symLayerGroup, symAdminLevel);
       if (!layers.length) throw new Error("No matching web map layers were found for that group / level.");
       let lastLegend: AppliedLegend | null = null;
@@ -784,30 +788,54 @@ export const useAppStore = create<AppState>((set, get) => ({
                 aliases,
                 requestedScheme: symScheme,
               });
-        // Indicator fields live on hosted tables, not geometry — classBreaks / Arcade
-        // valueExpression cannot read table values. Always map joined values onto the
-        // admin name field (adm1_en / adm2_en / …) as uniqueValue field1.
-        let rendererToApply = built.renderer;
-        if (symLayerGroup === "boundary") {
-          const layerFields = map.schemaOf(layer);
-          const keyField =
-            resolveFieldName(layerFields, levelForLayer.nameField) ??
-            levelForLayer.nameField;
-          // Materialize whenever values came from a join (fields missing OR crime join).
-          if (fieldsMissingOnLayer(layerFields, names) || useCrimeJoin || rows.length > 0) {
-            rendererToApply = materializeJoinedBoundaryRenderer({
-              renderer: built.renderer,
-              rows,
-              keyField,
-              valueFields: names,
-            });
+        // Indicator fields live on hosted tables, not geometry.
+        const layerFields = map.schemaOf(layer);
+        const keyField =
+          resolveFieldName(layerFields, levelForLayer.nameField) ??
+          levelForLayer.nameField;
+        const needsJoin =
+          fieldsMissingOnLayer(layerFields, names) || useCrimeJoin || rows.length > 0;
+
+        if (symLayerGroup === "chart" && needsJoin) {
+          // Pie chart renderer requires attributes on features — build a client-side layer.
+          const chartFields = sizeResolved
+            ? [...new Set([...names, sizeResolved.name])]
+            : names;
+          await (map as {
+            applyJoinedChartRenderer?: (o: {
+              layer: typeof layer;
+              rendererJson: typeof built.renderer;
+              rows: typeof rows;
+              keyField: string;
+              valueFields: string[];
+            }) => Promise<void>;
+          }).applyJoinedChartRenderer?.({
+            layer,
+            rendererJson: built.renderer,
+            rows,
+            keyField,
+            valueFields: chartFields,
+          });
+        } else if (symLayerGroup === "boundary" && needsJoin) {
+          const rendererToApply = materializeJoinedBoundaryRenderer({
+            renderer: built.renderer,
+            rows,
+            keyField,
+            valueFields: names,
+          });
+          map.applyRenderer(layer, rendererToApply);
+          try {
+            (layer as { refresh?: () => void }).refresh?.();
+          } catch {
+            /* optional */
           }
-        }
-        map.applyRenderer(layer, rendererToApply);
-        try {
-          (layer as { refresh?: () => void }).refresh?.();
-        } catch {
-          /* optional */
+        } else {
+          map.applyRenderer(layer, built.renderer);
+          try {
+            (layer as { refresh?: () => void }).refresh?.();
+          } catch {
+            /* optional */
+          }
         }
         layer.visible = true;
         if (symLayerGroup === "chart") {
