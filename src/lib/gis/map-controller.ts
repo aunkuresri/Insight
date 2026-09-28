@@ -1197,9 +1197,19 @@ export class MapController {
     const { layer, rendererJson, rows, keyField, valueFields } = options;
 
     // Index joined rows by admin name (+ Unit / Custom_Unit_Code fallbacks)
+    // Normalize Barishal/Barisal etc. so geometry names match table names.
+    const normPlace = (value: unknown): string => {
+      let s = String(value ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+      s = s.replace(/\bbarishal\b/g, "barisal");
+      s = s.replace(/\bchattogram\b/g, "chittagong");
+      s = s.replace(/\bbogura\b/g, "bogra");
+      s = s.replace(/\bjashore\b/g, "jessore");
+      s = s.replace(/\bcumilla\b/g, "comilla");
+      return s;
+    };
     const byKey = new Map<string, Record<string, unknown>>();
     const addKey = (k: string, row: Record<string, unknown>) => {
-      const nk = k.trim().toLowerCase();
+      const nk = normPlace(k);
       if (!nk) return;
       const prev = byKey.get(nk);
       if (!prev) {
@@ -1257,7 +1267,7 @@ export class MapController {
         }
       }
       if (!name || !f.geometry) continue;
-      const nk = name.toLowerCase();
+      const nk = normPlace(name);
       const entry = byName.get(nk);
       if (entry) {
         entry.geometries.push(f.geometry);
@@ -1289,7 +1299,7 @@ export class MapController {
     const graphics: unknown[] = [];
     let oid = 1;
     for (const { name, geometries, attrs } of byName.values()) {
-      const hit = byKey.get(name.toLowerCase());
+      const hit = byKey.get(normPlace(name));
       const merged: Record<string, unknown> = { ...attrs, [oidField]: oid++ };
       for (const vf of valueFields) {
         let val: unknown = 0;
