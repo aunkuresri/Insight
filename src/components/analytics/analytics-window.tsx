@@ -87,7 +87,7 @@ export function AnalyticsWindow() {
                 title="Clear map selection"
                 onClick={() => clearMapSelection()}
               >
-                <calcite-icon icon="erase" scale="s" />
+                <calcite-icon icon="reset" scale="s" />
                 Clear selection
               </button>
             ) : null}
