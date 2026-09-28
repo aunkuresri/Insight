@@ -1241,11 +1241,11 @@ export class MapController {
     });
 
     const oidField = layer.objectIdField || "OBJECTID";
-    // One chart per administrative unit (not per polygon part).
-    // Multiple polygons can share the same adm*_en name.
+    // One chart per administrative unit — collect ALL polygon parts, then
+    // place the chart at the centroid of the union (true center of the unit).
     const byName = new Map<
       string,
-      { name: string; geometry: unknown; attrs: Record<string, unknown> }
+      { name: string; geometries: unknown[]; attrs: Record<string, unknown> }
     >();
     for (const f of features) {
       const attrs = { ...(f.attributes ?? {}) };
@@ -1256,28 +1256,39 @@ export class MapController {
           break;
         }
       }
-      if (!name) continue;
+      if (!name || !f.geometry) continue;
       const nk = name.toLowerCase();
-      if (byName.has(nk)) continue; // keep first geometry only
-      byName.set(nk, { name, geometry: f.geometry, attrs });
+      const entry = byName.get(nk);
+      if (entry) {
+        entry.geometries.push(f.geometry);
+      } else {
+        byName.set(nk, { name, geometries: [f.geometry], attrs });
+      }
     }
 
-    // Prefer centroid point so chart sits once in the unit (not on every ring).
+    // geometryEngine: union all parts → centroid of the whole unit
+    let unionGeoms: ((gs: unknown[]) => unknown) | null = null;
     let toCentroid: ((g: unknown) => unknown) | null = null;
     try {
       const geMod = await import("@arcgis/core/geometry/geometryEngine.js");
       const ge = geMod as {
+        union?: (gs: unknown[]) => unknown;
         centroid?: (g: unknown) => unknown;
-        default?: { centroid?: (g: unknown) => unknown };
+        default?: {
+          union?: (gs: unknown[]) => unknown;
+          centroid?: (g: unknown) => unknown;
+        };
       };
+      unionGeoms = ge.union ?? ge.default?.union ?? null;
       toCentroid = ge.centroid ?? ge.default?.centroid ?? null;
     } catch {
+      unionGeoms = null;
       toCentroid = null;
     }
 
     const graphics: unknown[] = [];
     let oid = 1;
-    for (const { name, geometry, attrs } of byName.values()) {
+    for (const { name, geometries, attrs } of byName.values()) {
       const hit = byKey.get(name.toLowerCase());
       const merged: Record<string, unknown> = { ...attrs, [oidField]: oid++ };
       for (const vf of valueFields) {
@@ -1305,13 +1316,29 @@ export class MapController {
       });
       if (!hasData) continue;
 
-      let geom: unknown = geometry;
-      if (toCentroid && geometry) {
-        try {
-          const c = toCentroid(geometry);
+      // Union all parts for this admin unit, then centroid
+      let geom: unknown = geometries[0];
+      try {
+        let combined: unknown = geometries[0];
+        if (geometries.length > 1 && unionGeoms) {
+          const u = unionGeoms(geometries);
+          if (u) combined = u;
+        }
+        if (toCentroid && combined) {
+          const c = toCentroid(combined);
           if (c) geom = c;
-        } catch {
-          geom = geometry;
+        } else if (combined) {
+          geom = combined;
+        }
+      } catch {
+        // Fall back: centroid of first part only
+        if (toCentroid && geometries[0]) {
+          try {
+            const c = toCentroid(geometries[0]);
+            if (c) geom = c;
+          } catch {
+            geom = geometries[0];
+          }
         }
       }
 
