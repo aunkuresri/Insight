@@ -2,6 +2,9 @@
  * Color schemes used by the on-the-fly symbology engine.
  * Values are 0–255 RGB tuples, matching the original Smart Symbology pyt tool.
  * Extended with sequential/diverging options for clearer polygon maps.
+ *
+ * Rule: for every UI scheme name, Boundary legends (choropleth / bivariate /
+ * ternary) must use colors from the same family as the dropdown swatch.
  */
 
 export type RGB = [number, number, number];
@@ -24,8 +27,6 @@ export type ColorScheme = (typeof COLOR_SCHEMES)[number];
 
 export const CHART_PALETTES: Record<string, RGB[]> = {
   Auto: [
-    // Balanced multi-hue qualitative (not a blue sequential ramp).
-    // Distinct from "Purple - Teal" which is a purple→teal continuum.
     [87, 65, 155],
     [255, 127, 14],
     [44, 160, 44],
@@ -138,6 +139,12 @@ export const CHART_PALETTES: Record<string, RGB[]> = {
 };
 
 export const BIVARIATE_SCHEMES: Record<string, { LL: RGB; X: RGB; Y: RGB; XY: RGB }> = {
+  Auto: {
+    LL: [232, 232, 232],
+    X: [91, 195, 198],
+    Y: [186, 92, 169],
+    XY: [66, 87, 158],
+  },
   "Purple - Teal": {
     LL: [232, 232, 232],
     X: [91, 195, 198],
@@ -201,41 +208,46 @@ export const BIVARIATE_SCHEMES: Record<string, { LL: RGB; X: RGB; Y: RGB; XY: RG
 };
 
 /**
- * Ternary corner colors. Keys must match resolveScheme() output for
- * "Ternary / Triangular Composition". Sequential schemes use corners drawn
- * from the same palette as the UI swatch (no foreign hues).
+ * Ternary corner colors keyed by the same names as the color-scheme dropdown.
+ * Corners are taken from each scheme's own palette so the legend triangle
+ * matches the swatch (no foreign orange under Forest Sequential, etc.).
  */
 export const TERNARY_SCHEMES: Record<string, { corner_a: RGB; corner_b: RGB; corner_c: RGB }> = {
-  "Red - Green - Blue": {
-    corner_a: [231, 76, 60],
-    corner_b: [46, 204, 113],
-    corner_c: [52, 152, 219],
+  // Auto — multi-hue qualitative (purple / orange / green from chart palette)
+  Auto: {
+    corner_a: [87, 65, 155],
+    corner_b: [255, 127, 14],
+    corner_c: [44, 160, 44],
   },
-  "Orange - Green - Blue": {
+  "Purple - Teal": {
+    corner_a: [87, 65, 155],
+    corner_b: [66, 174, 170],
+    corner_c: [186, 92, 169],
+  },
+  "Blue - Red": {
+    corner_a: [49, 130, 189],
+    corner_b: [214, 39, 40],
+    corner_c: [107, 174, 214],
+  },
+  "Green - Purple": {
+    corner_a: [49, 163, 84],
+    corner_b: [117, 107, 177],
+    corner_c: [116, 196, 118],
+  },
+  "Orange - Blue": {
     corner_a: [230, 126, 34],
-    corner_b: [39, 174, 96],
-    corner_c: [41, 128, 185],
-  },
-  "Magenta - Cyan - Yellow": {
-    corner_a: [196, 65, 155],
-    corner_b: [38, 166, 180],
-    corner_c: [230, 190, 55],
-  },
-  "Red - Purple - Cyan": {
-    corner_a: [210, 65, 70],
-    corner_b: [137, 90, 170],
-    corner_c: [45, 180, 190],
-  },
-  // Sequential / diverging — corners from the same family as the scheme swatch
-  "Forest Sequential": {
-    corner_a: [20, 70, 40],
-    corner_b: [90, 170, 95],
-    corner_c: [190, 220, 175],
+    corner_b: [52, 152, 219],
+    corner_c: [243, 156, 18],
   },
   "Teal Sequential": {
     corner_a: [8, 64, 80],
     corner_b: [64, 175, 170],
     corner_c: [180, 220, 210],
+  },
+  "Forest Sequential": {
+    corner_a: [20, 70, 40],
+    corner_b: [90, 170, 95],
+    corner_c: [190, 220, 175],
   },
   "Slate Sequential": {
     corner_a: [40, 50, 70],
@@ -256,6 +268,27 @@ export const TERNARY_SCHEMES: Record<string, { corner_a: RGB; corner_b: RGB; cor
     corner_a: [20, 80, 90],
     corner_b: [120, 190, 185],
     corner_c: [100, 60, 40],
+  },
+  // Legacy keys kept so older legend.scheme strings still resolve
+  "Red - Green - Blue": {
+    corner_a: [231, 76, 60],
+    corner_b: [46, 204, 113],
+    corner_c: [52, 152, 219],
+  },
+  "Orange - Green - Blue": {
+    corner_a: [230, 126, 34],
+    corner_b: [39, 174, 96],
+    corner_c: [41, 128, 185],
+  },
+  "Magenta - Cyan - Yellow": {
+    corner_a: [196, 65, 155],
+    corner_b: [38, 166, 180],
+    corner_c: [230, 190, 55],
+  },
+  "Red - Purple - Cyan": {
+    corner_a: [210, 65, 70],
+    corner_b: [137, 90, 170],
+    corner_c: [45, 180, 190],
   },
 };
 
@@ -285,7 +318,6 @@ export const QUALITATIVE_MUTED: RGB[] = [
 
 export const CHOROPLETH_RAMPS: Record<string, RGB[]> = {
   Auto: [
-    // Neutral multi-stop sequential (slate→teal), not a pure blue ramp.
     [241, 244, 248],
     [198, 210, 222],
     [120, 160, 185],
@@ -378,25 +410,25 @@ export const SINGLE_SYMBOL_COLORS: Record<string, RGB> = {
   "Ocean Diverging": [40, 140, 150],
 };
 
+/**
+ * Map UI scheme name → internal key used by the active method.
+ * Prefer the same name so swatch, legend, and map stay in one color family.
+ */
 export function resolveScheme(requested: string, method: string): string {
   const scheme = requested || "Auto";
   if (method === "Single Symbol" || method === "Quantile choropleth") return scheme;
+
   if (method === "Bivariate Colors (3 x 3)") {
-    if (scheme === "Auto") return "Purple - Teal";
-    return scheme in BIVARIATE_SCHEMES ? scheme : "Purple - Teal";
+    if (scheme in BIVARIATE_SCHEMES) return scheme;
+    return "Auto";
   }
+
   if (method === "Ternary / Triangular Composition") {
-    // Prefer a ternary scheme with the same name as the UI swatch so colors match.
-    if (scheme !== "Auto" && scheme in TERNARY_SCHEMES) return scheme;
-    const mapping: Record<string, string> = {
-      Auto: "Red - Green - Blue",
-      "Purple - Teal": "Red - Purple - Cyan",
-      "Blue - Red": "Red - Green - Blue",
-      "Green - Purple": "Magenta - Cyan - Yellow",
-      "Orange - Blue": "Orange - Green - Blue",
-    };
-    return mapping[scheme] ?? "Red - Green - Blue";
+    if (scheme in TERNARY_SCHEMES) return scheme;
+    return "Auto";
   }
+
+  // Predominance: sequential → muted qualitative; others → bright
   if (
     scheme === "Green - Purple" ||
     scheme === "Orange - Blue" ||
@@ -416,7 +448,7 @@ export function rgbCss(rgb: RGB, alpha = 1): string {
 }
 
 export function bivariatePalette(name: string): Record<string, RGB> {
-  const corners = BIVARIATE_SCHEMES[name] ?? BIVARIATE_SCHEMES["Purple - Teal"];
+  const corners = BIVARIATE_SCHEMES[name] ?? BIVARIATE_SCHEMES.Auto;
   const result: Record<string, RGB> = {};
   for (let yClass = 1; yClass <= 3; yClass += 1) {
     const v = (yClass - 1) / 2;
@@ -438,7 +470,7 @@ export function bivariatePalette(name: string): Record<string, RGB> {
 }
 
 export function blendTernary(a: number, b: number, c: number, name: string): RGB {
-  const colors = TERNARY_SCHEMES[name] ?? TERNARY_SCHEMES["Red - Green - Blue"];
+  const colors = TERNARY_SCHEMES[name] ?? TERNARY_SCHEMES.Auto;
   return [0, 1, 2].map((channel) =>
     Math.max(
       0,
