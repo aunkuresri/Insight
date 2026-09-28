@@ -478,22 +478,27 @@ export async function queryJoinedCrimeAttributes(options: {
     units: options.units,
     crimeFilters: options.crimeFilters,
   });
+
+  // Primary index: Custom_Unit_Code → aggregated crime row
   const byCode = new Map<string, Record<string, unknown>>();
   const byUnitName = new Map<string, Record<string, unknown>>();
   for (const row of crime.byUnit) {
-    const code = String(row.Custom_Unit_Code ?? "").trim().toLowerCase();
-    const u = String(row.Unit ?? "").trim().toLowerCase();
-    if (code) byCode.set(code, row);
+    const code = String(row.Custom_Unit_Code ?? "").trim();
+    const u = String(row.Unit ?? "").trim();
+    if (code) byCode.set(code.toLowerCase(), row);
     if (u) {
-      byUnitName.set(u, row);
-      // Barishal Range ↔ Barisal Range
+      byUnitName.set(u.toLowerCase(), row);
       const uNorm = normalizePlaceName(u);
-      if (uNorm && uNorm !== u) byUnitName.set(uNorm, row);
+      if (uNorm) byUnitName.set(uNorm, row);
     }
   }
 
-  // Map admin name (adm1_en / adm2_en / …) → units in that area (from hosted table).
-  // Division geometry has adm1_en only; Crime_Data is by Unit — roll up all units.
+  /**
+   * From hosted admin table (Division.csv etc.):
+   *   adminName (normalized) → list of Custom_Unit_Code values
+   * Geometry only has adm*_en; crime is by code — this is the bridge.
+   */
+  const codesByAdminName = new Map<string, string[]>();
   const unitsByAdminName = new Map<string, string[]>();
   try {
     const adminTable = findAdminTable(options.map, options.level.id);
@@ -502,21 +507,61 @@ export async function queryJoinedCrimeAttributes(options: {
       for (const row of adminRows) {
         const rawName = String(attrGet(row, options.level.nameField) ?? "").trim();
         const name = normalizePlaceName(rawName);
-        const unit = String(attrGet(row, "Unit") ?? "").trim();
-        const code = String(attrGet(row, "Custom_Unit_Code") ?? "").trim();
         if (!name) continue;
-        let list = unitsByAdminName.get(name);
-        if (!list) {
-          list = [];
-          unitsByAdminName.set(name, list);
+        const code = String(attrGet(row, "Custom_Unit_Code") ?? attrGet(row, "custom_unit_code") ?? "").trim();
+        const unit = String(attrGet(row, "Unit") ?? "").trim();
+        // Index under normalized + raw lower so geometry spelling always hits
+        const nameKeys = Array.from(new Set([name, rawName.toLowerCase()].filter(Boolean)));
+        for (const nk of nameKeys) {
+          if (code) {
+            const list = codesByAdminName.get(nk) ?? [];
+            if (!list.includes(code)) list.push(code);
+            codesByAdminName.set(nk, list);
+          }
+          if (unit) {
+            const list = unitsByAdminName.get(nk) ?? [];
+            if (!list.includes(unit)) list.push(unit);
+            unitsByAdminName.set(nk, list);
+          }
         }
-        if (unit) list.push(unit);
-        if (code) list.push(code);
       }
     }
   } catch {
     /* admin table optional */
   }
+
+  const sumCrimeForCodes = (codes: string[]): Record<string, number> | null => {
+    const sums: Record<string, number> = {};
+    for (const name of options.fieldNames) sums[name] = 0;
+    let any = false;
+    for (const c of codes) {
+      const row = byCode.get(String(c).trim().toLowerCase());
+      if (!row) continue;
+      any = true;
+      for (const name of options.fieldNames) {
+        const n = Number(attrGet(row, name));
+        if (Number.isFinite(n)) sums[name] += n;
+      }
+    }
+    return any ? sums : null;
+  };
+
+  const sumCrimeForUnits = (unitNames: string[]): Record<string, number> | null => {
+    const sums: Record<string, number> = {};
+    for (const name of options.fieldNames) sums[name] = 0;
+    let any = false;
+    for (const u of unitNames) {
+      const nk = u.toLowerCase();
+      const row = byUnitName.get(nk) || byUnitName.get(normalizePlaceName(u));
+      if (!row) continue;
+      any = true;
+      for (const name of options.fieldNames) {
+        const n = Number(attrGet(row, name));
+        if (Number.isFinite(n)) sums[name] += n;
+      }
+    }
+    return any ? sums : null;
+  };
 
   const layerFeatures = await options.map.queryAttributes(options.layer, {
     where: options.where || options.layer.definitionExpression || "1=1",
@@ -528,40 +573,40 @@ export async function queryJoinedCrimeAttributes(options: {
 
   let merged = layerFeatures.map((f) => {
     const attrs = { ...(f.attributes ?? {}) };
-    const code = String(attrGet(attrs, "Custom_Unit_Code") ?? "").trim().toLowerCase();
-    const unit = String(attrGet(attrs, "Unit") ?? "").trim().toLowerCase();
+    const featCode = String(attrGet(attrs, "Custom_Unit_Code") ?? "").trim();
+    const featUnit = String(attrGet(attrs, "Unit") ?? "").trim();
     const adminNameRaw = String(attrGet(attrs, options.level.nameField) ?? "").trim();
     const adminName = normalizePlaceName(adminNameRaw);
 
-    let hit =
-      (code ? byCode.get(code) : undefined) ||
-      (unit ? byUnitName.get(unit) || byUnitName.get(normalizePlaceName(unit)) : undefined);
+    let hit: Record<string, unknown> | null = null;
 
-    // Roll up crime for all Units under this admin polygon (Division / District / …).
-    if (!hit && adminName && unitsByAdminName.has(adminName)) {
-      const keys = unitsByAdminName.get(adminName) ?? [];
-      const sums: Record<string, number> = {};
-      for (const name of options.fieldNames) sums[name] = 0;
-      let any = false;
-      for (const k of keys) {
-        const nk = k.toLowerCase();
-        const nkPlace = normalizePlaceName(k);
-        const row =
-          byCode.get(nk) ||
-          byUnitName.get(nk) ||
-          byUnitName.get(nkPlace);
-        if (!row) continue;
-        any = true;
-        for (const name of options.fieldNames) {
-          const n = Number(attrGet(row, name));
-          if (Number.isFinite(n)) sums[name] += n;
-        }
-      }
-      if (any) hit = sums;
+    // 1) Direct Custom_Unit_Code on the geometry feature
+    if (featCode) {
+      hit = byCode.get(featCode.toLowerCase()) ?? null;
+    }
+    // 2) Roll up by Custom_Unit_Code via admin table (Division.csv → codes for this adm name)
+    if (!hit && (adminName || adminNameRaw)) {
+      const codes = [
+        ...(codesByAdminName.get(adminName) ?? []),
+        ...(codesByAdminName.get(adminNameRaw.toLowerCase()) ?? []),
+      ];
+      const uniq = Array.from(new Set(codes));
+      if (uniq.length) hit = sumCrimeForCodes(uniq);
+    }
+    // 3) Direct Unit on geometry
+    if (!hit && featUnit) {
+      hit =
+        byUnitName.get(featUnit.toLowerCase()) ||
+        byUnitName.get(normalizePlaceName(featUnit)) ||
+        null;
+    }
+    // 4) Roll up by Unit name via admin table (fallback only)
+    if (!hit && adminName) {
+      const units = unitsByAdminName.get(adminName) ?? [];
+      if (units.length) hit = sumCrimeForUnits(units);
     }
 
-    const next = { ...attrs };
-    // Ensure name field is present for chart key matching
+    const next: Record<string, unknown> = { ...attrs };
     if (adminName && !attrGet(next, options.level.nameField)) {
       next[options.level.nameField] = attrGet(attrs, options.level.nameField);
     }
@@ -576,7 +621,7 @@ export async function queryJoinedCrimeAttributes(options: {
     return next;
   });
 
-  // Deduplicate by admin name so chart join gets one row per unit
+  // One row per admin name (sum if duplicates)
   const byAdmin = new Map<string, Record<string, unknown>>();
   for (const row of merged) {
     const name = normalizePlaceName(attrGet(row, options.level.nameField));
@@ -589,7 +634,6 @@ export async function queryJoinedCrimeAttributes(options: {
       byAdmin.set(name, { ...row });
       continue;
     }
-    // Sum numeric crime fields if duplicates
     for (const fname of options.fieldNames) {
       const a = Number(attrGet(existing, fname)) || 0;
       const b = Number(attrGet(row, fname)) || 0;
