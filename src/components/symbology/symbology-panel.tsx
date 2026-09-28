@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { INDICATOR_GROUPS, allIndicatorFields, fieldsForGroups, labelForField } from "@/config/indicators";
+import { allIndicatorFields, fieldsForGroups, labelForField } from "@/config/indicators";
+import {
+  CATALOG_CHANGED_EVENT,
+  loadIndicatorCatalog,
+} from "@/lib/indicator-catalog";
 import { LAYER_GROUPS, type LayerGroupId } from "@/config/layers";
 import { ColorSchemePicker } from "@/components/symbology/color-scheme-picker";
 import { describeMethod, useAppStore } from "@/store/app-store";
@@ -14,7 +18,6 @@ declare global {
 export function SymbologyPanel() {
   const group = useAppStore((s) => s.symLayerGroup);
   const browseGroup = useAppStore((s) => s.symBrowseGroup);
-  // Fields for the active layer group only (Boundary and Chart keep separate lists).
   const fields = useAppStore((s) => s.symFieldsByGroup[s.symLayerGroup] ?? []);
   const scheme = useAppStore((s) => s.symScheme);
   const sizeField = useAppStore((s) => s.symSizeField);
@@ -29,7 +32,30 @@ export function SymbologyPanel() {
   const apply = useAppStore((s) => s.applySymbology);
   const reset = useAppStore((s) => s.resetSymbology);
 
-  /** Scale is independent per layer group so Boundary and Chart can differ. */
+  /** Live catalog (respects Manage Data create/remove group). */
+  const [catalog, setCatalog] = useState(() =>
+    typeof window !== "undefined" ? loadIndicatorCatalog() : [],
+  );
+
+  useEffect(() => {
+    const reload = () => setCatalog(loadIndicatorCatalog());
+    reload();
+    window.addEventListener(CATALOG_CHANGED_EVENT, reload);
+    window.addEventListener("storage", reload);
+    return () => {
+      window.removeEventListener(CATALOG_CHANGED_EVENT, reload);
+      window.removeEventListener("storage", reload);
+    };
+  }, []);
+
+  // If current browse group was removed, switch to first remaining group.
+  useEffect(() => {
+    if (!catalog.length) return;
+    if (!browseGroup || !catalog.some((g) => g.id === browseGroup)) {
+      setBrowseGroup(catalog[0]!.id);
+    }
+  }, [catalog, browseGroup, setBrowseGroup]);
+
   const [useScaleByGroup, setUseScaleByGroup] = useState<Record<LayerGroupId, boolean>>({
     boundary: false,
     chart: false,
@@ -38,11 +64,12 @@ export function SymbologyPanel() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsRef = useRef<HTMLDivElement | null>(null);
 
-  const availableFields = browseGroup ? fieldsForGroups([browseGroup]) : [];
+  const browseFields =
+    catalog.find((g) => g.id === browseGroup)?.fields ??
+    (browseGroup ? fieldsForGroups([browseGroup]) : []);
   const method = describeMethod(group, fields.length);
   const sizeOptions = allIndicatorFields();
 
-  // Keep settings panel closed when switching layer group; do not reset Scale flags.
   useEffect(() => {
     setSettingsOpen(false);
   }, [group]);
@@ -66,8 +93,6 @@ export function SymbologyPanel() {
   }, [settingsOpen]);
 
   const applyWithScale = async () => {
-    // Apply Scale only for the active layer group (Boundary or Chart).
-    // Each group keeps its own Scale checkbox; other group's flag is unchanged.
     window.__symUseScale = useScale;
     try {
       await apply();
@@ -136,7 +161,7 @@ export function SymbologyPanel() {
           </div>
 
           <div className="chip-row wrap">
-            {INDICATOR_GROUPS.map((item) => {
+            {catalog.map((item) => {
               const on = browseGroup === item.id;
               return (
                 <button
@@ -168,9 +193,9 @@ export function SymbologyPanel() {
             </div>
           ) : null}
 
-          {availableFields.length > 0 ? (
+          {browseFields.length > 0 ? (
             <ul className="check-list" role="listbox" aria-multiselectable="true" aria-label="Indicator fields">
-              {availableFields.map((field) => {
+              {browseFields.map((field) => {
                 const on = fields.includes(field.id);
                 return (
                   <li key={field.id} role="option" aria-selected={on}>
@@ -193,7 +218,9 @@ export function SymbologyPanel() {
             </ul>
           ) : !browseGroup ? (
             <p className="empty-note">Choose an indicator group to list its fields.</p>
-          ) : null}
+          ) : (
+            <p className="empty-note">No fields in this group.</p>
+          )}
         </section>
       </div>
 
