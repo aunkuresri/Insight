@@ -3,58 +3,57 @@ import { formatNumber } from "@/lib/utils";
 import { useAppStore } from "@/store/app-store";
 
 /**
- * Fixed Incident cards (excludes Total Incidents).
+ * Top crime KPI cards from Crime_Data (Unit × year × month).
  * Icon names must exist in @esri/calcite-ui-icons (kebab-case).
- * tone drives a very light professional accent (ArcGIS Dashboard style).
+ * tone drives a light professional accent (ArcGIS Dashboard style).
  */
-const INCIDENT_KPI_CARDS: Array<{
+const CRIME_KPI_CARDS: Array<{
   id: string;
   label: string;
   icon: string;
   insight: string;
-  /** Visual tone for icon + subtle card accent */
   tone: "red" | "green" | "blue" | "yellow";
 }> = [
   {
-    id: "Crime",
-    label: "Crime",
-    icon: "lock",
-    insight: "Reported criminal incidents",
+    id: "total_cases",
+    label: "Total Cases",
+    icon: "file-text",
+    insight: "All reported crime cases",
     tone: "red",
   },
   {
-    id: "Judgmental",
-    label: "Judgmental",
-    icon: "hammer",
-    insight: "Administrative or judicial actions",
-    tone: "green",
+    id: "murder",
+    label: "Murder",
+    icon: "exclamation-mark-triangle",
+    insight: "Homicide cases",
+    tone: "red",
   },
   {
-    id: "Resilience",
-    label: "Resilience",
-    icon: "check-shield",
-    insight: "Community response measures",
+    id: "robbery",
+    label: "Robbery",
+    icon: "user",
+    insight: "Robbery cases",
+    tone: "yellow",
+  },
+  {
+    id: "dacoity",
+    label: "Dacoity",
+    icon: "group",
+    insight: "Dacoity cases",
     tone: "blue",
   },
   {
-    id: "Total_Death",
-    label: "Death",
-    icon: "exclamation-mark-circle",
-    insight: "Reported fatalities",
-    tone: "red",
-  },
-  {
-    id: "Total_Injured",
-    label: "Injured",
-    icon: "medical",
-    insight: "Persons with non-fatal harm",
-    tone: "yellow",
+    id: "theft",
+    label: "Theft",
+    icon: "box",
+    insight: "Theft cases",
+    tone: "green",
   },
 ];
 
 /**
- * KPI cards above the map — fixed Incident set, independent of the analytics
- * window indicator group (Demography, Socio-Economic, etc.).
+ * KPI cards above the map — top crimes from Crime_Data, independent of the
+ * analytics window indicator group.
  */
 export function MapKpiBar() {
   const kpis = useAppStore((s) => s.mapIncidentKpis);
@@ -62,7 +61,7 @@ export function MapKpiBar() {
 
   const cards = useMemo(() => {
     const list = kpis ?? [];
-    return INCIDENT_KPI_CARDS.map((meta) => {
+    return CRIME_KPI_CARDS.map((meta) => {
       const match = list.find(
         (k) => k.id === meta.id || k.id.toLowerCase() === meta.id.toLowerCase(),
       );
