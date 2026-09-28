@@ -11,11 +11,11 @@ export const APP_CONFIG = {
   /** Set a registered OAuth app id to enable IdentityManager. Leave blank for public web maps. */
   oauthAppId: "RftqYktNS3HSPyy2",
   title: "Insight Hub Dashboard",
-  subtitle: "Bangladesh Administrative Intelligence",
+  subtitle: "Bangladesh Police",
   /** Optional kicker above the title; leave empty to hide. */
   orgLabel: "",
-  defaultMetric: "total_crime",
-  defaultAnalyticsGroup: "Incident",
+  defaultMetric: "total_cases",
+  defaultAnalyticsGroup: "Crimes",
   rankingRows: 40,
   chartMaxIndicators: 10,
   arcgisVersion: "4.33",
