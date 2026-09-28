@@ -200,6 +200,11 @@ export const BIVARIATE_SCHEMES: Record<string, { LL: RGB; X: RGB; Y: RGB; XY: RG
   },
 };
 
+/**
+ * Ternary corner colors. Keys must match resolveScheme() output for
+ * "Ternary / Triangular Composition". Sequential schemes use corners drawn
+ * from the same palette as the UI swatch (no foreign hues).
+ */
 export const TERNARY_SCHEMES: Record<string, { corner_a: RGB; corner_b: RGB; corner_c: RGB }> = {
   "Red - Green - Blue": {
     corner_a: [231, 76, 60],
@@ -220,6 +225,37 @@ export const TERNARY_SCHEMES: Record<string, { corner_a: RGB; corner_b: RGB; cor
     corner_a: [210, 65, 70],
     corner_b: [137, 90, 170],
     corner_c: [45, 180, 190],
+  },
+  // Sequential / diverging — corners from the same family as the scheme swatch
+  "Forest Sequential": {
+    corner_a: [20, 70, 40],
+    corner_b: [90, 170, 95],
+    corner_c: [190, 220, 175],
+  },
+  "Teal Sequential": {
+    corner_a: [8, 64, 80],
+    corner_b: [64, 175, 170],
+    corner_c: [180, 220, 210],
+  },
+  "Slate Sequential": {
+    corner_a: [40, 50, 70],
+    corner_b: [90, 110, 140],
+    corner_c: [210, 218, 230],
+  },
+  "Warm Sequential": {
+    corner_a: [90, 30, 20],
+    corner_b: [220, 130, 60],
+    corner_c: [245, 215, 160],
+  },
+  "Sunset Diverging": {
+    corner_a: [120, 40, 90],
+    corner_b: [230, 150, 120],
+    corner_c: [30, 70, 120],
+  },
+  "Ocean Diverging": {
+    corner_a: [20, 80, 90],
+    corner_b: [120, 190, 185],
+    corner_c: [100, 60, 40],
   },
 };
 
@@ -350,18 +386,14 @@ export function resolveScheme(requested: string, method: string): string {
     return scheme in BIVARIATE_SCHEMES ? scheme : "Purple - Teal";
   }
   if (method === "Ternary / Triangular Composition") {
+    // Prefer a ternary scheme with the same name as the UI swatch so colors match.
+    if (scheme !== "Auto" && scheme in TERNARY_SCHEMES) return scheme;
     const mapping: Record<string, string> = {
       Auto: "Red - Green - Blue",
       "Purple - Teal": "Red - Purple - Cyan",
       "Blue - Red": "Red - Green - Blue",
       "Green - Purple": "Magenta - Cyan - Yellow",
       "Orange - Blue": "Orange - Green - Blue",
-      "Teal Sequential": "Red - Purple - Cyan",
-      "Forest Sequential": "Orange - Green - Blue",
-      "Slate Sequential": "Red - Green - Blue",
-      "Warm Sequential": "Orange - Green - Blue",
-      "Sunset Diverging": "Red - Purple - Cyan",
-      "Ocean Diverging": "Magenta - Cyan - Yellow",
     };
     return mapping[scheme] ?? "Red - Green - Blue";
   }
