@@ -261,7 +261,7 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
               setOpenId(null);
             }}
           >
-            <calcite-icon icon="erase" scale="s" />
+            <calcite-icon icon="reset" scale="s" />
             Clear filters
           </button>
         ) : null}
@@ -384,7 +384,7 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
             title="Clear filters"
             onClick={() => void clearFilters()}
           >
-            <calcite-icon icon="erase" scale="s" />
+            <calcite-icon icon="reset" scale="s" />
             Clear filters
           </button>
         </div>
