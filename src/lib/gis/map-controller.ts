@@ -1200,8 +1200,12 @@ export class MapController {
     });
 
     const oidField = layer.objectIdField || "OBJECTID";
-    const graphics: unknown[] = [];
-    let oid = 1;
+    // One chart per administrative unit (not per polygon part).
+    // Multiple polygons can share the same adm*_en name.
+    const byName = new Map<
+      string,
+      { name: string; geometry: unknown; attrs: Record<string, unknown> }
+    >();
     for (const f of features) {
       const attrs = { ...(f.attributes ?? {}) };
       let name = "";
@@ -1211,7 +1215,29 @@ export class MapController {
           break;
         }
       }
-      const hit = name ? byKey.get(name.toLowerCase()) : undefined;
+      if (!name) continue;
+      const nk = name.toLowerCase();
+      if (byName.has(nk)) continue; // keep first geometry only
+      byName.set(nk, { name, geometry: f.geometry, attrs });
+    }
+
+    // Prefer centroid point so chart sits once in the unit (not on every ring).
+    let toCentroid: ((g: unknown) => unknown) | null = null;
+    try {
+      const geMod = await import("@arcgis/core/geometry/geometryEngine.js");
+      const ge = geMod as {
+        centroid?: (g: unknown) => unknown;
+        default?: { centroid?: (g: unknown) => unknown };
+      };
+      toCentroid = ge.centroid ?? ge.default?.centroid ?? null;
+    } catch {
+      toCentroid = null;
+    }
+
+    const graphics: unknown[] = [];
+    let oid = 1;
+    for (const { name, geometry, attrs } of byName.values()) {
+      const hit = byKey.get(name.toLowerCase());
       const merged: Record<string, unknown> = { ...attrs, [oidField]: oid++ };
       for (const vf of valueFields) {
         let val: unknown = 0;
@@ -1229,9 +1255,20 @@ export class MapController {
         const n = Number(val);
         merged[vf] = Number.isFinite(n) ? n : 0;
       }
-      if (name) merged[keyField] = name;
+      merged[keyField] = name;
+
+      let geom: unknown = geometry;
+      if (toCentroid && geometry) {
+        try {
+          const c = toCentroid(geometry);
+          if (c) geom = c;
+        } catch {
+          geom = geometry;
+        }
+      }
+
       graphics.push({
-        geometry: f.geometry,
+        geometry: geom,
         attributes: merged,
       });
     }
@@ -1264,7 +1301,10 @@ export class MapController {
       }
     }
 
+    // Centroid conversion yields points; fall back to source layer type.
+    const sampleGeom = (graphics[0] as { geometry?: { type?: string } } | undefined)?.geometry;
     const geomType =
+      (sampleGeom?.type === "point" ? "point" : null) ||
       (layer as { geometryType?: string }).geometryType ||
       (features[0]?.geometry as { type?: string } | undefined)?.type ||
       "polygon";
