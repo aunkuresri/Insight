@@ -1269,6 +1269,25 @@ export class MapController {
       (features[0]?.geometry as { type?: string } | undefined)?.type ||
       "polygon";
 
+    // Scale dependency: prefer web-map layer values, else ADMIN_LEVELS ranges
+    // (Division / District / Upazila / Union Chart must not all show at once).
+    const titleLower = (layer.title || "").trim().toLowerCase();
+    const levelMatch = ADMIN_LEVELS.find(
+      (l) =>
+        l.layerTitles.chart.toLowerCase() === titleLower ||
+        l.layerTitles.boundary.toLowerCase() === titleLower ||
+        titleLower.includes(l.id),
+    );
+    let minScale = Number(layer.minScale);
+    let maxScale = Number(layer.maxScale);
+    if (!Number.isFinite(minScale) || minScale < 0) minScale = 0;
+    if (!Number.isFinite(maxScale) || maxScale < 0) maxScale = 0;
+    // If the layer reports "always visible" (0/0) but we know admin scale ranges, use those.
+    if (minScale === 0 && maxScale === 0 && levelMatch) {
+      minScale = levelMatch.minScale;
+      maxScale = levelMatch.maxScale;
+    }
+
     const renderer = this.modules.jsonUtils.fromJSON(rendererJson);
     const client = new FeatureLayer({
       source: graphics,
@@ -1282,9 +1301,17 @@ export class MapController {
       popupEnabled: true,
       outFields: ["*"],
       opacity: layer.opacity ?? 1,
-      minScale: layer.minScale ?? 0,
-      maxScale: layer.maxScale ?? 0,
-    });
+      minScale,
+      maxScale,
+    }) as EsriLayer & { minScale?: number; maxScale?: number };
+
+    // Ensure scale props stick (some client FeatureLayers ignore ctor options).
+    try {
+      client.minScale = minScale;
+      client.maxScale = maxScale;
+    } catch {
+      /* ignore */
+    }
 
     const originalVisible = layer.visible;
     layer.visible = false;
