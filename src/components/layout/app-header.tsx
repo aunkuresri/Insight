@@ -15,7 +15,7 @@ export function AppHeader() {
         <img
           className="brand-logo"
           src="/favicon.svg"
-          alt="Insight Hub Dashboard"
+          alt="Bangladesh Police"
           width={40}
           height={40}
         />
