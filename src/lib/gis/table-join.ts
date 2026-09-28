@@ -583,18 +583,11 @@ export async function queryJoinedCrimeAttributes(options: {
     return any ? sums : null;
   };
 
-  // Hosted layers use lowercase field names. PascalCase outFields → ArcGIS 500.
+  // Use "*" only. Division layers lack adm2/3/4; requesting missing fields
+  // causes ArcGIS 500 → "Symbology apply failed".
   const layerFeatures = await options.map.queryAttributes(options.layer, {
     where: options.where || options.layer.definitionExpression || "1=1",
-    outFields: [
-      options.level.nameField,
-      "unit",
-      "custom_unit_code",
-      "adm1_en",
-      "adm2_en",
-      "adm3_en",
-      "adm4_en",
-    ],
+    outFields: ["*"],
     returnGeometry: false,
     geometry: options.geometry,
     num: 50_000,
@@ -698,10 +691,9 @@ export async function unitsForLevelSelection(options: {
   where?: string;
   geometry?: unknown | null;
 }): Promise<string[]> {
-  // Hosted services expose lowercase names; PascalCase outFields → ArcGIS 500.
   const layerFeatures = await options.map.queryAttributes(options.layer, {
     where: options.where || options.layer.definitionExpression || "1=1",
-    outFields: ["unit", "custom_unit_code", options.level.nameField],
+    outFields: ["*"],
     returnGeometry: false,
     geometry: options.geometry,
     num: 50_000,
