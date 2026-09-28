@@ -597,6 +597,27 @@ export class MapController {
         } catch {
           /* optional */
         }
+
+        // Client-side joined chart layers must follow the same filter
+        const joined = this.joinedChartLayers.get(layer.id);
+        if (joined?.layer) {
+          const jl = joined.layer as EsriLayer & {
+            definitionExpression?: string;
+            refresh?: () => void;
+          };
+          jl.definitionExpression = expression;
+          try {
+            jl.refresh?.();
+          } catch {
+            /* optional */
+          }
+          // Hide joined chart when parent chart is hidden (coarser level)
+          if (hideCoarser) {
+            jl.visible = false;
+          } else {
+            jl.visible = true;
+          }
+        }
       }
     }
     await this.zoomToFilters(filters, unitTrim);
@@ -1175,20 +1196,40 @@ export class MapController {
     if (!this.modules || !this.webmap) return;
     const { layer, rendererJson, rows, keyField, valueFields } = options;
 
-    // Index joined rows by admin name
+    // Index joined rows by admin name (+ Unit / Custom_Unit_Code fallbacks)
     const byKey = new Map<string, Record<string, unknown>>();
-    for (const row of rows) {
-      const raw = row[keyField] ?? row[keyField.toLowerCase()];
-      // case-insensitive key lookup
-      let key = "";
-      for (const [k, v] of Object.entries(row)) {
-        if (k.toLowerCase() === keyField.toLowerCase()) {
-          key = String(v ?? "").trim();
-          break;
+    const addKey = (k: string, row: Record<string, unknown>) => {
+      const nk = k.trim().toLowerCase();
+      if (!nk) return;
+      const prev = byKey.get(nk);
+      if (!prev) {
+        byKey.set(nk, row);
+        return;
+      }
+      // Sum numeric fields when multiple rows share a key
+      const merged = { ...prev };
+      for (const [fk, fv] of Object.entries(row)) {
+        const n = Number(fv);
+        if (Number.isFinite(n) && typeof prev[fk] !== "string") {
+          const pn = Number(prev[fk]);
+          merged[fk] = (Number.isFinite(pn) ? pn : 0) + n;
         }
       }
-      if (!key && raw != null) key = String(raw).trim();
-      if (key) byKey.set(key.toLowerCase(), row);
+      byKey.set(nk, merged);
+    };
+    for (const row of rows) {
+      for (const [k, v] of Object.entries(row)) {
+        if (k.toLowerCase() === keyField.toLowerCase()) {
+          addKey(String(v ?? ""), row);
+        }
+      }
+      for (const alt of ["adm1_en", "adm2_en", "adm3_en", "adm4_en", "Unit", "Custom_Unit_Code"]) {
+        for (const [k, v] of Object.entries(row)) {
+          if (k.toLowerCase() === alt.toLowerCase()) {
+            addKey(String(v ?? ""), row);
+          }
+        }
+      }
     }
 
     const where = layer.definitionExpression || "1=1";
@@ -1256,6 +1297,13 @@ export class MapController {
         merged[vf] = Number.isFinite(n) ? n : 0;
       }
       merged[keyField] = name;
+
+      // Skip empty pies (no joined data) — avoids blank circles for unmatched units
+      const hasData = valueFields.some((vf) => {
+        const n = Number(merged[vf]);
+        return Number.isFinite(n) && n > 0;
+      });
+      if (!hasData) continue;
 
       let geom: unknown = geometry;
       if (toCentroid && geometry) {
