@@ -53,12 +53,13 @@ type Toast = { kind: "success" | "danger" | "info"; message: string } | null;
 
 const RANKING_COLUMN_COUNT = 3;
 
+/** Top crimes from Crime_Data for the map KPI strip. */
 const MAP_INCIDENT_KPI_IDS = [
-  "crime",
-  "judgmental",
-  "resilience",
-  "total_death",
-  "total_injured",
+  "total_cases",
+  "murder",
+  "robbery",
+  "dacoity",
+  "theft",
 ] as const;
 
 function defaultRankingColumns(groupId: string): string[] {
@@ -571,6 +572,45 @@ export const useAppStore = create<AppState>((set, get) => ({
             return { name: String(nm), value: columns[primary.id] ?? 0, columns };
           });
         }
+      }
+
+      // Map KPI strip: always top crimes from Crime_Data (respect Unit/Year/Month + geo units).
+      try {
+        let geoUnits: string[] | null = null;
+        try {
+          geoUnits = await unitsForLevelSelection({
+            map,
+            level,
+            layer,
+            where,
+            geometry,
+          });
+        } catch {
+          geoUnits = null;
+        }
+        const crimeFilterUnit = state.crimeFilters.unit;
+        const unitList = crimeFilterUnit
+          ? [crimeFilterUnit]
+          : geoUnits?.length
+            ? geoUnits
+            : null;
+        const crimeKpis = await queryCrimeAggregates({
+          map,
+          fieldNames: [...MAP_INCIDENT_KPI_IDS],
+          units: unitList,
+          crimeFilters: state.crimeFilters,
+        });
+        mapIncidentKpis = MAP_INCIDENT_KPI_IDS.map((id) => ({
+          id,
+          label: labelForField(id),
+          value: crimeKpis.totals[id] ?? 0,
+        }));
+      } catch {
+        mapIncidentKpis = MAP_INCIDENT_KPI_IDS.map((id) => ({
+          id,
+          label: labelForField(id),
+          value: null,
+        }));
       }
 
       if (requestId !== analyticsRequestId) return;
