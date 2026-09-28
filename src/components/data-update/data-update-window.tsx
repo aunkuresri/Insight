@@ -6,6 +6,10 @@ import {
   type IndicatorField,
   type IndicatorGroup,
 } from "@/config/indicators";
+import {
+  loadIndicatorCatalog,
+  saveIndicatorCatalog,
+} from "@/lib/indicator-catalog";
 import { ADMIN_LEVELS, type AdminLevelId } from "@/config/layers";
 import { applyCsvUpdates, type UpdateMode } from "@/lib/data-update/apply-csv-updates";
 import { addFieldToWebMapLayers } from "@/lib/data-update/add-layer-field";
@@ -17,8 +21,6 @@ import { useUiStore } from "@/store/ui-store";
 
 type MainTab = "add" | "modify";
 type ModifyTab = "add_field" | "modify_field" | "modify_group";
-
-const CATALOG_KEY = "insight-hub-indicator-catalog-v1";
 
 function formatUnknownError(err: unknown): string {
   if (err instanceof Error && err.message) return err.message;
@@ -34,7 +36,7 @@ function formatUnknownError(err: unknown): string {
   return "Update failed. Check the CSV headers, field selection, and that the feature service allows editing.";
 }
 
-function loadCatalog(): IndicatorGroup[] {
+function loadIndicatorCatalog(): IndicatorGroup[] {
   try {
     const raw = localStorage.getItem(CATALOG_KEY);
     if (!raw) return INDICATOR_GROUPS.map((g) => ({ ...g, fields: [...g.fields] }));
@@ -48,7 +50,7 @@ function loadCatalog(): IndicatorGroup[] {
   }
 }
 
-function saveCatalog(groups: IndicatorGroup[]) {
+function saveIndicatorCatalog(groups: IndicatorGroup[]) {
   try {
     localStorage.setItem(CATALOG_KEY, JSON.stringify(groups));
   } catch {
@@ -127,7 +129,7 @@ export function DataUpdateWindow() {
   const [mainTab, setMainTab] = useState<MainTab>("add");
   const [modifyTab, setModifyTab] = useState<ModifyTab>("add_field");
   const [catalog, setCatalog] = useState<IndicatorGroup[]>(() =>
-    typeof window !== "undefined" ? loadCatalog() : INDICATOR_GROUPS,
+    typeof window !== "undefined" ? loadIndicatorCatalog() : INDICATOR_GROUPS,
   );
 
   /** Join always uses Union / Ward level (not user-selectable). */
@@ -160,7 +162,7 @@ export function DataUpdateWindow() {
 
   useEffect(() => {
     if (!open) return;
-    setCatalog(loadCatalog());
+    setCatalog(loadIndicatorCatalog());
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busy) setOpen(false);
     };
@@ -177,7 +179,7 @@ export function DataUpdateWindow() {
 
   const persistCatalog = (next: IndicatorGroup[]) => {
     setCatalog(next);
-    saveCatalog(next);
+    saveIndicatorCatalog(next);
   };
   const toggleField = (id: string) => {
     setFieldIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
