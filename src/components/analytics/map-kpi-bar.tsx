@@ -4,8 +4,7 @@ import { useAppStore } from "@/store/app-store";
 
 /**
  * Top crime KPI cards from Crime_Data (Unit × year × month).
- * Icon names must exist in @esri/calcite-ui-icons (kebab-case).
- * tone drives a light professional accent (ArcGIS Dashboard style).
+ * Icons: @esri/calcite-ui-icons (kebab-case).
  */
 const CRIME_KPI_CARDS: Array<{
   id: string;
@@ -45,15 +44,14 @@ const CRIME_KPI_CARDS: Array<{
   {
     id: "theft",
     label: "Theft",
-    icon: "box",
+    icon: "shopping-cart",
     insight: "Theft cases",
     tone: "green",
   },
 ];
 
 /**
- * KPI cards above the map — top crimes from Crime_Data, independent of the
- * analytics window indicator group.
+ * KPI cards above the map — top crimes from Crime_Data, ordered highest → lowest.
  */
 export function MapKpiBar() {
   const kpis = useAppStore((s) => s.mapIncidentKpis);
@@ -61,7 +59,7 @@ export function MapKpiBar() {
 
   const cards = useMemo(() => {
     const list = kpis ?? [];
-    return CRIME_KPI_CARDS.map((meta) => {
+    const withValues = CRIME_KPI_CARDS.map((meta) => {
       const match = list.find(
         (k) => k.id === meta.id || k.id.toLowerCase() === meta.id.toLowerCase(),
       );
@@ -69,6 +67,12 @@ export function MapKpiBar() {
         ...meta,
         value: match?.value ?? null,
       };
+    });
+    // Rank by value descending (null / missing last)
+    return [...withValues].sort((a, b) => {
+      const av = a.value == null || !Number.isFinite(a.value) ? -1 : Number(a.value);
+      const bv = b.value == null || !Number.isFinite(b.value) ? -1 : Number(b.value);
+      return bv - av;
     });
   }, [kpis]);
 
