@@ -105,7 +105,7 @@ export function MapToolbar() {
             aria-label="Clear selection"
             onClick={() => clearMapSelection()}
           >
-            <calcite-icon icon="erase" scale="s" />
+            <calcite-icon icon="reset" scale="s" />
           </button>
         ) : null}
       </div>
