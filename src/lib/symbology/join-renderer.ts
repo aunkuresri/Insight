@@ -42,7 +42,7 @@ function uniqueValueRenderer(
 ): EsriRenderer {
   return {
     type: "uniqueValue",
-    // REST / fromJSON expects field1 (not only field)
+    // REST / fromJSON expects field1 (not field)
     field1: keyField,
     field: keyField,
     uniqueValueInfos,
@@ -176,6 +176,7 @@ function materializeUniqueValue(
     if (info.value != null) symbolByCode.set(String(info.value), info.symbol);
   }
 
+  // Already field-based uniqueValue without expression — rewrite field → field1
   if (renderer.field && !renderer.valueExpression) {
     return uniqueValueRenderer(
       String(renderer.field),
@@ -223,6 +224,45 @@ function materializeUniqueValue(
     );
   }
 
+  // Ternary: uniqueValueInfos are composition codes like A05_B03_C02
+  const isTernary = infos.some((info) =>
+    /^A\d{1,2}_B\d{1,2}_C\d{1,2}$/i.test(String(info.value ?? "")),
+  );
+
+  if (isTernary && valueFields.length >= 3) {
+    const resolution = 10;
+    const [fa, fb, fc] = valueFields;
+    const uniqueValueInfos: Array<Record<string, unknown>> = [];
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const key = String(attrGet(row, keyField) ?? "").trim();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const va = Number(attrGet(row, fa!));
+      const vb = Number(attrGet(row, fb!));
+      const vc = Number(attrGet(row, fc!));
+      if (!Number.isFinite(va) || !Number.isFinite(vb) || !Number.isFinite(vc)) continue;
+      const a = Math.max(0, va);
+      const b = Math.max(0, vb);
+      const c = Math.max(0, vc);
+      const total = a + b + c;
+      if (total <= 0) continue;
+      const shares = [a / total, b / total, c / total];
+      const [qa, qb, qc] = quantizeTernary(shares, resolution);
+      const code = `A${String(qa).padStart(2, "0")}_B${String(qb).padStart(2, "0")}_C${String(qc).padStart(2, "0")}`;
+      const symbol =
+        symbolByCode.get(code) ?? renderer.defaultSymbol ?? defaultGraySymbol();
+      uniqueValueInfos.push({ value: key, symbol, label: key });
+    }
+    return uniqueValueRenderer(
+      keyField,
+      uniqueValueInfos,
+      renderer.defaultSymbol ?? defaultGraySymbol(),
+      renderer.legendOptions,
+    );
+  }
+
+  // Predominance (4+ fields, or 3 fields without ternary codes)
   if (valueFields.length >= 3) {
     const uniqueValueInfos: Array<Record<string, unknown>> = [];
     const seen = new Set<string>();
@@ -255,6 +295,20 @@ function materializeUniqueValue(
   }
 
   return renderer;
+}
+
+/** Same algorithm as @/lib/gis/stats quantizeTernary (kept local to avoid cycle). */
+function quantizeTernary(shares: number[], resolution: number): [number, number, number] {
+  const raw = shares.map((share) => Math.max(0, Math.min(1, share)) * resolution);
+  const base = raw.map((value) => Math.floor(value));
+  let remainder = resolution - base.reduce((s, v) => s + v, 0);
+  const fractions = raw
+    .map((value, index) => ({ frac: value - base[index]!, index }))
+    .sort((a, b) => b.frac - a.frac);
+  for (let i = 0; i < remainder; i += 1) {
+    base[fractions[i]!.index]! += 1;
+  }
+  return [base[0]!, base[1]!, base[2]!];
 }
 
 function tertileBreaks(values: number[]): [number, number] {
