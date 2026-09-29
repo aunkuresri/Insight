@@ -84,7 +84,7 @@ export function RankingTable() {
           </thead>
           <tbody>
             {ranking.map((row, index) => (
-              <tr key={row.name} onClick={() => void zoomToName(row.name)}>
+              <tr key={`${row.name}-${index}`} onClick={() => void zoomToName(row.name)}>
                 <td className="tabular-nums muted">{index + 1}</td>
                 <td>{row.name}</td>
                 {columns.map((colId) => {
