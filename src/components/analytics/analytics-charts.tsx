@@ -171,6 +171,18 @@ function CrimeTrendCard({
   description: string;
   series: Array<{ period: string; values: Record<string, number> }>;
 }) {
+  // Order crime series by descending total across all periods (legend + lines)
+  const orderedIds = useMemo(() => {
+    const totals: Array<{ id: (typeof TREND_FIELD_IDS)[number]; total: number }> = TREND_FIELD_IDS.map(
+      (id) => ({
+        id,
+        total: series.reduce((sum, pt) => sum + Number(pt.values[id] ?? 0), 0),
+      }),
+    );
+    totals.sort((a, b) => b.total - a.total);
+    return totals.map((t) => t.id);
+  }, [series]);
+
   const data = useMemo(
     () =>
       series.map((pt) => {
@@ -186,7 +198,6 @@ function CrimeTrendCard({
   const n = data.length;
   const [brush, setBrush] = useState<{ startIndex?: number; endIndex?: number }>({});
 
-  // Visible window for the main chart (Brush still shows full series underneath)
   const start = brush.startIndex ?? 0;
   const end = brush.endIndex ?? Math.max(0, n - 1);
   const windowed = n > 0 ? data.slice(start, end + 1) : data;
@@ -212,7 +223,9 @@ function CrimeTrendCard({
               borderBottom: "1px solid rgba(0,0,0,0.06)",
             }}
           >
-            {TREND_FIELD_IDS.map((id, index) => (
+            {orderedIds.map((id) => {
+              const colorIdx = TREND_FIELD_IDS.indexOf(id);
+              return (
               <li
                 key={id}
                 style={{
@@ -231,12 +244,12 @@ function CrimeTrendCard({
                     height: 10,
                     borderRadius: "50%",
                     flexShrink: 0,
-                    background: TREND_COLORS[index % TREND_COLORS.length],
+                    background: TREND_COLORS[(colorIdx >= 0 ? colorIdx : 0) % TREND_COLORS.length],
                   }}
                 />
                 <span>{labelForField(id)}</span>
               </li>
-            ))}
+            );})}
           </ul>
 
           <ResponsiveContainer width="100%" height={220}>
@@ -260,18 +273,20 @@ function CrimeTrendCard({
                 contentStyle={tooltipStyle}
                 itemStyle={{ color: "var(--color-fg)" }}
               />
-              {TREND_FIELD_IDS.map((id, index) => (
+              {orderedIds.map((id) => {
+                const colorIdx = TREND_FIELD_IDS.indexOf(id);
+                return (
                 <Line
                   key={id}
                   type="monotone"
                   dataKey={id}
-                  stroke={TREND_COLORS[index % TREND_COLORS.length]}
+                  stroke={TREND_COLORS[(colorIdx >= 0 ? colorIdx : 0) % TREND_COLORS.length]}
                   strokeWidth={2}
                   dot={false}
                   activeDot={{ r: 3 }}
                   isAnimationActive={false}
                 />
-              ))}
+              );})}
             </LineChart>
           </ResponsiveContainer>
 
