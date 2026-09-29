@@ -38,7 +38,7 @@ const TREND_COLORS = [
   "var(--chart-5)",
 ];
 
-const TREND_FIELD_IDS = ["total_cases", "murder", "robbery", "dacoity", "theft"] as const;
+const TREND_FIELD_IDS = ["murder", "robbery", "dacoity", "theft"] as const;
 
 const tooltipStyle = {
   background: "var(--color-elevated)",
