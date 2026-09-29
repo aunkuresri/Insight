@@ -3,6 +3,7 @@
  * Split from table-join so Vercel builds even if table-join is an older copy.
  */
 import { sortMonths, type AdminLevelId, type CrimeFilters, ADMIN_LEVELS } from "@/config/layers";
+import { rowMatchesDateFilter } from "@/lib/gis/date-filter";
 import {
   findAdminTable,
   findCrimeTable,
@@ -62,13 +63,26 @@ function rowMatchesCrimeFilters(
       (code && unitSet.has(code));
     if (!hit) return false;
   }
-  if (filters?.year) {
-    const y = String(attrGet(row, "year") ?? "").trim();
-    if (y !== String(filters.year).trim()) return false;
-  }
-  if (filters?.month) {
-    const m = String(attrGet(row, "month") ?? "").trim();
-    if (m.toLowerCase() !== String(filters.month).trim().toLowerCase()) return false;
+  // Prefer unified dateFilter (Date Range picker). Fall back to legacy year/month.
+  const df = filters?.dateFilter;
+  if (df && df.mode && df.mode !== "all") {
+    if (
+      !rowMatchesDateFilter(attrGet(row, "year"), attrGet(row, "month"), df, {
+        years: [],
+        months: [],
+      })
+    ) {
+      return false;
+    }
+  } else {
+    if (filters?.year) {
+      const y = String(attrGet(row, "year") ?? "").trim();
+      if (y !== String(filters.year).trim()) return false;
+    }
+    if (filters?.month) {
+      const m = String(attrGet(row, "month") ?? "").trim();
+      if (m.toLowerCase() !== String(filters.month).trim().toLowerCase()) return false;
+    }
   }
   return true;
 }
@@ -144,6 +158,7 @@ export async function adminNamesForCrimeUnit(options: {
 
 /**
  * Unit dropdown: Crime_Data names filtered by division via Custom_Unit_Code.
+ * (Admin tables use different Unit labels than Crime_Data.)
  */
 export async function loadCascadedUnitOptions(
   map: MapLike,

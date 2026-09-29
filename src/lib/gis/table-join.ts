@@ -17,6 +17,7 @@ import {
   type AdminLevelId,
   type CrimeFilters,
 } from "@/config/layers";
+import { rowMatchesDateFilter } from "@/lib/gis/date-filter";
 import { toFieldInfoFromEsri, type FieldInfo } from "@/lib/gis/fields";
 import type { EsriFeature, EsriLayer } from "@/lib/gis/map-controller";
 
@@ -217,13 +218,25 @@ function rowMatchesCrimeFilters(
       return false;
     }
   }
-  if (filters?.year) {
-    const y = String(attrGet(row, "year") ?? "").trim();
-    if (y !== String(filters.year).trim()) return false;
-  }
-  if (filters?.month) {
-    const m = String(attrGet(row, "month") ?? "").trim();
-    if (m.toLowerCase() !== String(filters.month).trim().toLowerCase()) return false;
+  const df = filters?.dateFilter;
+  if (df && df.mode && df.mode !== "all") {
+    if (
+      !rowMatchesDateFilter(attrGet(row, "year"), attrGet(row, "month"), df, {
+        years: [],
+        months: [],
+      })
+    ) {
+      return false;
+    }
+  } else {
+    if (filters?.year) {
+      const y = String(attrGet(row, "year") ?? "").trim();
+      if (y !== String(filters.year).trim()) return false;
+    }
+    if (filters?.month) {
+      const m = String(attrGet(row, "month") ?? "").trim();
+      if (m.toLowerCase() !== String(filters.month).trim().toLowerCase()) return false;
+    }
   }
   return true;
 }
@@ -693,6 +706,7 @@ export async function unitsForLevelSelection(options: {
   }
   return Array.from(units);
 }
+
 // Re-export cascade/trend helpers required by app-store (defined in crime-helpers).
 export {
   adminNamesForCrimeUnit,
