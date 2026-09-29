@@ -1,4 +1,18 @@
-import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip, BarChart, Bar, XAxis, YAxis } from "recharts";
+import {
+  Cell,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  LineChart,
+  Line,
+  Legend,
+  CartesianGrid,
+} from "recharts";
 import { formatNumber } from "@/lib/utils";
 import { useAppStore } from "@/store/app-store";
 import {
@@ -15,6 +29,16 @@ const SLICE_COLORS = [
   "var(--chart-5)",
   "var(--chart-6)",
 ];
+
+const TREND_COLORS = [
+  "var(--chart-1)",
+  "var(--chart-2)",
+  "var(--chart-3)",
+  "var(--chart-4)",
+  "var(--chart-5)",
+];
+
+const TREND_FIELD_IDS = ["total_cases", "murder", "robbery", "dacoity", "theft"] as const;
 
 const tooltipStyle = {
   background: "var(--color-elevated)",
@@ -84,12 +108,12 @@ function CompositionPieCard({
 
 function CompareBarCard({
   def,
-  bars,
+  values,
 }: {
   def: CompositionChartDef;
-  bars: Array<{ id: string; label: string; value: number }>;
+  values: Array<{ id: string; label: string; value: number }>;
 }) {
-  const data = bars.filter((b) => b.value > 0);
+  const data = values.filter((v) => v.value > 0);
   return (
     <article className="chart-card">
       <header>
@@ -118,6 +142,78 @@ function CompareBarCard({
   );
 }
 
+function CrimeTrendCard({
+  title,
+  description,
+  series,
+}: {
+  title: string;
+  description: string;
+  series: Array<{ period: string; values: Record<string, number> }>;
+}) {
+  const data = series.map((pt) => {
+    const row: Record<string, string | number> = { period: pt.period };
+    for (const id of TREND_FIELD_IDS) {
+      row[id] = Number(pt.values[id] ?? 0);
+    }
+    return row;
+  });
+  const hasData = data.some((row) => TREND_FIELD_IDS.some((id) => Number(row[id]) > 0));
+
+  return (
+    <article className="chart-card chart-card-wide">
+      <header>
+        <h3>{title}</h3>
+        <p>{description}</p>
+      </header>
+      {hasData ? (
+        <div className="chart-body trend-body">
+          <ResponsiveContainer width="100%" height={200}>
+            <LineChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+              <CartesianGrid stroke="var(--color-border)" strokeDasharray="3 3" />
+              <XAxis
+                dataKey="period"
+                tick={{ fill: "var(--color-muted)", fontSize: 11 }}
+                interval="preserveStartEnd"
+              />
+              <YAxis
+                tick={{ fill: "var(--color-muted)", fontSize: 11 }}
+                width={48}
+                tickFormatter={(v) => formatNumber(Number(v))}
+              />
+              <Tooltip
+                formatter={(value, name) => [
+                  formatNumber(Number(value)),
+                  labelForField(String(name)),
+                ]}
+                contentStyle={tooltipStyle}
+                itemStyle={{ color: "var(--color-fg)" }}
+              />
+              <Legend
+                formatter={(value) => labelForField(String(value))}
+                wrapperStyle={{ fontSize: 11 }}
+              />
+              {TREND_FIELD_IDS.map((id, index) => (
+                <Line
+                  key={id}
+                  type="monotone"
+                  dataKey={id}
+                  stroke={TREND_COLORS[index % TREND_COLORS.length]}
+                  strokeWidth={2}
+                  dot={false}
+                  activeDot={{ r: 3 }}
+                />
+              ))}
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      ) : (
+        <p className="empty-note">No trend values for the current filters.</p>
+      )}
+    </article>
+  );
+}
+
 export function AnalyticsCharts() {
   const composition = useAppStore((s) => s.composition);
   const kpis = useAppStore((s) => s.kpis);
@@ -125,10 +221,13 @@ export function AnalyticsCharts() {
   const group = useAppStore((s) => s.analyticsGroup);
   const rankingColumns = useAppStore((s) => s.rankingColumns);
   const analyticsMetric = useAppStore((s) => s.analyticsMetric);
+  const crimeTrends = useAppStore((s) => s.crimeTrends);
+  const crimeFilters = useAppStore((s) => s.crimeFilters);
 
   const chartDefs = compositionChartsForGroup(group);
   const pieDefs = chartDefs.filter((d) => d.type !== "compare");
   const compareDefs = chartDefs.filter((d) => d.type === "compare");
+  const isCrimes = group === "Crimes";
 
   const primaryMetricId = rankingColumns[0] || analyticsMetric;
   const primaryMetricLabel = primaryMetricId ? labelForField(primaryMetricId) : "";
@@ -146,8 +245,39 @@ export function AnalyticsCharts() {
       value: valueFor(composition, kpis, id),
     }));
 
+  const filterHint = [
+    crimeFilters.unit ? `Unit: ${crimeFilters.unit}` : null,
+    crimeFilters.year ? `Year: ${crimeFilters.year}` : null,
+    crimeFilters.month ? `Month: ${crimeFilters.month}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
     <div className="chart-grid">
+      {isCrimes ? (
+        <div className="chart-row chart-row-trends">
+          <CrimeTrendCard
+            title="Yearly trend — top crimes"
+            description={
+              filterHint
+                ? `Totals by year (${filterHint}). Use Year / Month / Unit filters above.`
+                : "Totals by year across all periods. Use Year / Month / Unit filters above to refine."
+            }
+            series={crimeTrends?.yearly ?? []}
+          />
+          <CrimeTrendCard
+            title="Monthly trend — top crimes"
+            description={
+              crimeFilters.year
+                ? `Months in ${crimeFilters.year} (aggregated within the selected year).`
+                : "Months aggregated across all years. Select a Year filter to scope one year."
+            }
+            series={crimeTrends?.monthly ?? []}
+          />
+        </div>
+      ) : null}
+
       {(pieDefs.length > 0 || !chartDefs.length) && (
         <div className="chart-row chart-row-pies">
           {pieDefs.map((def) => (
@@ -164,34 +294,55 @@ export function AnalyticsCharts() {
         </div>
       )}
 
-      <div className="chart-row chart-row-bars">
-        {compareDefs.map((def) => (
-          <CompareBarCard key={def.id} def={def} bars={slicesFor(def)} />
-        ))}
-        {barData.length > 0 ? (
-          <article className="chart-card">
-            <header>
-              <h3>Top areas</h3>
-              {primaryMetricLabel ? <p>Ranked by {primaryMetricLabel}</p> : null}
-            </header>
-            <div className="chart-body bar-body">
-              <ResponsiveContainer width="100%" height={180}>
-                <BarChart data={barData} layout="vertical" margin={{ left: 8, right: 12 }}>
-                  <XAxis type="number" hide />
-                  <YAxis type="category" dataKey="name" width={90} tick={{ fontSize: 11 }} />
-                  <Bar dataKey="value" fill="var(--chart-1)" radius={[0, 4, 4, 0]} />
-                  <Tooltip
-                    formatter={(value) => formatNumber(Number(value))}
-                    labelFormatter={(_, payload) => payload?.[0]?.payload?.full ?? ""}
-                    contentStyle={tooltipStyle}
-                    itemStyle={{ color: "var(--color-fg)" }}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </article>
-        ) : null}
-      </div>
+      {compareDefs.length ? (
+        <div className="chart-row chart-row-compare">
+          {compareDefs.map((def) => (
+            <CompareBarCard key={def.id} def={def} values={slicesFor(def)} />
+          ))}
+        </div>
+      ) : null}
+
+      <article className="chart-card chart-card-wide">
+        <header>
+          <h3>
+            {primaryMetricLabel
+              ? `Top areas — ${primaryMetricLabel}`
+              : "Top areas"}
+          </h3>
+          <p>
+            {isCrimes
+              ? "Ranking respects Unit, Year, and Month filters above."
+              : "From the current ranking table"}
+          </p>
+        </header>
+        {barData.length ? (
+          <div className="chart-body bar-body">
+            <ResponsiveContainer width="100%" height={220}>
+              <BarChart data={barData} layout="vertical" margin={{ left: 8, right: 12 }}>
+                <XAxis type="number" hide />
+                <YAxis
+                  type="category"
+                  dataKey="name"
+                  width={100}
+                  tick={{ fill: "var(--color-muted)", fontSize: 11 }}
+                />
+                <Tooltip
+                  formatter={(value) => formatNumber(Number(value))}
+                  labelFormatter={(_, payload) => {
+                    const row = payload?.[0]?.payload as { full?: string } | undefined;
+                    return row?.full ?? "";
+                  }}
+                  contentStyle={tooltipStyle}
+                  itemStyle={{ color: "var(--color-fg)" }}
+                />
+                <Bar dataKey="value" fill="var(--color-accent)" radius={[0, 4, 4, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <p className="empty-note">No ranking rows for the current filters.</p>
+        )}
+      </article>
     </div>
   );
 }
