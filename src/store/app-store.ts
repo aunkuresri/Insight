@@ -24,6 +24,10 @@ import {
   type CrimeTrendPoint,
 } from "@/lib/gis/table-join";
 import { uniqueSorted } from "@/lib/utils";
+import {
+  fieldsMissingOnLayer,
+  materializeJoinedBoundaryRenderer,
+} from "@/lib/symbology/join-renderer";
 import { buildBoundaryRenderer, buildChartRenderer, describeMethod, type AppliedLegend } from "@/lib/symbology/renderers";
 
 export type RankingRow = {
@@ -686,7 +690,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   applySymbology: async () => {
     const map = getMapController();
     if (!map) return;
-    const { symLayerGroup, symFieldsByGroup, symScheme, symSizeField } = get();
+    const { symLayerGroup, symFieldsByGroup, symScheme, symSizeField, crimeFilters } = get();
     const symFields = symFieldsByGroup[symLayerGroup] ?? [];
     const symAdminLevel = "all" as const;
     if (!symFields.length) {
@@ -697,25 +701,98 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const layers = map.layersFor(symLayerGroup, symAdminLevel);
       if (!layers.length) throw new Error("No matching web map layers were found for that group / level.");
+
+      // Crime fields live on Crime_Data.csv — not on boundary/chart geometry layers.
+      const isCrimeField = (id: string) => {
+        for (const g of INDICATOR_GROUPS) {
+          if (g.source === "crime" && g.fields.some((f) => f.id === id)) return true;
+        }
+        return false;
+      };
+      const useCrimeJoin = symFields.some(isCrimeField);
+
       let lastLegend: AppliedLegend | null = null;
       for (const layer of layers) {
-        const schema: FieldInfo[] = map.schemaOf(layer);
+        const levelMatch =
+          ADMIN_LEVELS.find(
+            (l) =>
+              (layer.title || "").trim().toLowerCase() === l.layerTitles[symLayerGroup].toLowerCase(),
+          ) ??
+          ADMIN_LEVELS.find(
+            (l) =>
+              (layer.title || "").trim().toLowerCase() === l.layerTitles.boundary.toLowerCase() ||
+              (layer.title || "").trim().toLowerCase() === l.layerTitles.chart.toLowerCase(),
+          ) ??
+          ADMIN_LEVELS.find((l) => (layer.title || "").toLowerCase().includes(l.id));
+
+        if (!levelMatch) {
+          throw new Error(`Could not match admin level for layer "${layer.title}".`);
+        }
+
+        // Schema: admin table (+ layer) or crime field ids as-is
+        const schema: FieldInfo[] = useCrimeJoin
+          ? [
+              ...map.schemaOf(layer),
+              ...symFields.map((id) => ({ name: id, alias: labelForField(id), type: "double" })),
+            ]
+          : await schemaForLevel(map, levelMatch, layer);
+
         const resolved = symFields
           .map((id) => {
+            if (useCrimeJoin && isCrimeField(id)) {
+              return { id, name: id, label: labelForField(id) };
+            }
             const info = resolveField(schema, id);
             return info ? { id, name: info.name, label: labelForField(id) } : null;
           })
-          .filter(Boolean) as Array<{ id: string; name: string; label: string }>;
-        if (!resolved.length) throw new Error(`None of the selected fields exist on "${layer.title}".`);
+          .filter((x): x is { id: string; name: string; label: string } => x != null);
+
+        if (!resolved.length) {
+          throw new Error(
+            useCrimeJoin
+              ? `Crime fields could not be resolved for "${layer.title}". Check Crime_Data.csv is on the web map.`
+              : `None of the selected fields exist on "${layer.title}" (or its hosted table).`,
+          );
+        }
+
         const aliases = Object.fromEntries(resolved.map((f) => [f.name, f.label]));
         const names = resolved.map((f) => f.name);
-        const sizeResolved = symSizeField ? resolveField(schema, symSizeField) : null;
-        const queryFields = sizeResolved ? [...new Set([...names, sizeResolved.name])] : names;
-        const features = await map.queryAttributes(layer, {
-          outFields: queryFields,
-          returnGeometry: false,
-        });
-        const rows = features.map((f) => f.attributes);
+        let sizeName: string | null = null;
+        if (symSizeField) {
+          if (useCrimeJoin && isCrimeField(symSizeField)) {
+            sizeName = symSizeField;
+          } else {
+            sizeName = resolveField(schema, symSizeField)?.name ?? null;
+          }
+        }
+
+        const where = layer.definitionExpression || "1=1";
+        let rows: Array<Record<string, unknown>>;
+        if (useCrimeJoin) {
+          rows = await queryJoinedCrimeAttributes({
+            map,
+            level: levelMatch,
+            layer,
+            fieldNames: sizeName ? [...new Set([...names, sizeName])] : names,
+            where,
+            crimeFilters,
+          });
+        } else {
+          rows = await queryJoinedAttributes({
+            map,
+            level: levelMatch,
+            layer,
+            where,
+            unitFilter: crimeFilters.unit,
+          });
+        }
+
+        if (!rows.length) {
+          throw new Error(
+            `No joined rows for "${layer.title}". Check filters and that the indicator table is loaded.`,
+          );
+        }
+
         const built =
           symLayerGroup === "chart"
             ? buildChartRenderer({
@@ -723,8 +800,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                 fields: names,
                 aliases,
                 requestedScheme: symScheme,
-                sizeField: sizeResolved?.name,
-                sizeLabel: sizeResolved ? labelForField(symSizeField) : null,
+                sizeField: sizeName,
+                sizeLabel: sizeName ? labelForField(symSizeField) : null,
               })
             : buildBoundaryRenderer({
                 rows,
@@ -732,29 +809,33 @@ export const useAppStore = create<AppState>((set, get) => ({
                 aliases,
                 requestedScheme: symScheme,
               });
-        if (symLayerGroup === "chart") {
-          // Multipart admin polygons: build point layer at extent centers (one pie per unit).
-          // Avoids slow per-part center work when the pie renderer runs on full polygons.
-          const levelMatch =
-            ADMIN_LEVELS.find(
-              (l) => (layer.title || "").trim().toLowerCase() === l.layerTitles.chart.toLowerCase(),
-            ) ??
-            ADMIN_LEVELS.find((l) => (layer.title || "").toLowerCase().includes(l.id));
-          const keyField =
-            levelMatch?.nameField ??
-            schema.find((s) => /adm[1-4]_en/i.test(s.name))?.name ??
-            names[0] ??
-            "name";
 
+        const keyField = levelMatch.nameField;
+        const valueFields = sizeName ? [...new Set([...names, sizeName])] : names;
+
+        if (symLayerGroup === "chart") {
           await map.applyJoinedChartRenderer({
             layer,
             rendererJson: built.renderer,
             rows,
             keyField,
-            valueFields: sizeResolved ? [...new Set([...names, sizeResolved.name])] : names,
+            valueFields,
           });
         } else {
-          map.applyRenderer(layer, built.renderer);
+          const layerFieldInfos = map.schemaOf(layer);
+          const needsJoin = fieldsMissingOnLayer(
+            layerFieldInfos.map((f) => ({ name: f.name })),
+            valueFields,
+          );
+          const rendererJson = needsJoin
+            ? materializeJoinedBoundaryRenderer({
+                renderer: built.renderer,
+                rows,
+                keyField,
+                valueFields,
+              })
+            : built.renderer;
+          map.applyRenderer(layer, rendererJson);
           layer.visible = true;
         }
 
