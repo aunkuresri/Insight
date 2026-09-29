@@ -199,13 +199,40 @@ function CrimeTrendCard({
       </header>
       {hasData ? (
         <div className="chart-body trend-body">
-          {/* Legend outside the chart so it never collides with the brush */}
-          <ul className="trend-legend" aria-label="Crime series">
+          {/* Legend — inline styles so it never depends on external CSS */}
+          <ul
+            aria-label="Crime series"
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: "4px 14px",
+              listStyle: "none",
+              margin: "0 0 8px",
+              padding: "0 2px 8px",
+              borderBottom: "1px solid rgba(0,0,0,0.06)",
+            }}
+          >
             {TREND_FIELD_IDS.map((id, index) => (
-              <li key={id}>
+              <li
+                key={id}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  fontSize: 11,
+                  lineHeight: 1.2,
+                  color: "var(--color-fg, #151515)",
+                  whiteSpace: "nowrap",
+                }}
+              >
                 <span
-                  className="trend-legend-swatch"
-                  style={{ background: TREND_COLORS[index % TREND_COLORS.length] }}
+                  style={{
+                    width: 10,
+                    height: 10,
+                    borderRadius: "50%",
+                    flexShrink: 0,
+                    background: TREND_COLORS[index % TREND_COLORS.length],
+                  }}
                 />
                 <span>{labelForField(id)}</span>
               </li>
@@ -284,7 +311,17 @@ function CrimeTrendCard({
                   />
                 </LineChart>
               </ResponsiveContainer>
-              <div className="trend-brush-labels">
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "2px 4px 0",
+                  fontSize: 10,
+                  color: "var(--color-muted, #6a6a6a)",
+                }}
+              >
                 <span>{data[start]?.period ?? ""}</span>
                 <span>{data[end]?.period ?? ""}</span>
               </div>
