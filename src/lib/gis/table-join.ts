@@ -16,7 +16,6 @@ import {
   type AdminLevel,
   type AdminLevelId,
   type CrimeFilters,
-  sortMonths,
 } from "@/config/layers";
 import { toFieldInfoFromEsri, type FieldInfo } from "@/lib/gis/fields";
 import type { EsriFeature, EsriLayer } from "@/lib/gis/map-controller";
@@ -50,6 +49,7 @@ function normalizePlaceName(value: unknown): string {
   let s = normalizeKeyPart(value);
   if (!s) return s;
   s = s.replace(/\s+/g, " ");
+  // Official renames / alternate spellings used across layers vs tables
   const pairs: Array<[RegExp, string]> = [
     [/\bbarishal\b/g, "barisal"],
     [/\bchattogram\b/g, "chittagong"],
@@ -69,10 +69,7 @@ export function buildJoinKey(
   for (const field of joinFields) {
     const v = attrGet(attrs, field);
     if (v == null || String(v).trim() === "") continue;
-    const isCode =
-      /code$/i.test(field) || field.toLowerCase() === "custom_unit_code";
-    const norm = isCode ? normalizeKeyPart(v) : normalizePlaceName(v);
-    parts.push(`${field.toLowerCase()}=${norm}`);
+    parts.push(`${field.toLowerCase()}=${normalizeKeyPart(v)}`);
   }
   return parts.join("|");
 }
@@ -87,10 +84,7 @@ export function buildJoinKeyFallbacks(
   for (const field of joinFields) {
     const v = attrGet(attrs, field);
     if (v == null || String(v).trim() === "") continue;
-    const isCode =
-      /code$/i.test(field) || field.toLowerCase() === "custom_unit_code";
-    const norm = isCode ? normalizeKeyPart(v) : normalizePlaceName(v);
-    keys.push(`${field.toLowerCase()}=${norm}`);
+    keys.push(`${field.toLowerCase()}=${normalizeKeyPart(v)}`);
   }
   return keys;
 }
@@ -215,20 +209,13 @@ function rowMatchesCrimeFilters(
 ): boolean {
   const unit = String(attrGet(row, "Unit") ?? "").trim();
   const code = String(attrGet(row, "Custom_Unit_Code") ?? "").trim();
-  const unitNorm = normalizePlaceName(unit);
   if (filters?.unit) {
     const f = filters.unit.trim().toLowerCase();
-    const fNorm = normalizePlaceName(filters.unit);
-    if (unit.toLowerCase() !== f && unitNorm !== fNorm && code.toLowerCase() !== f) {
+    if (unit.toLowerCase() !== f && code.toLowerCase() !== f) return false;
+  } else if (unitSet && unitSet.size) {
+    if (!unitSet.has(unit.toLowerCase()) && !(code && unitSet.has(code.toLowerCase()))) {
       return false;
     }
-  } else if (unitSet && unitSet.size) {
-    const hit =
-      unitSet.has(unit.toLowerCase()) ||
-      unitSet.has(unitNorm) ||
-      (code && unitSet.has(code.toLowerCase())) ||
-      (code && unitSet.has(code));
-    if (!hit) return false;
   }
   if (filters?.year) {
     const y = String(attrGet(row, "year") ?? "").trim();
@@ -390,6 +377,7 @@ export async function loadCrimeFilterOptions(map: MapLike): Promise<{
   };
 }
 
+/** Admin Unit names for Unit filter, restricted by Division when set. */
 export async function loadCascadedUnitOptions(
   map: MapLike,
   division: string | null,
@@ -404,8 +392,8 @@ export async function loadCascadedUnitOptions(
   const divWanted = division ? division.trim().toLowerCase() : null;
   for (const row of rows) {
     if (divWanted) {
-      const d = normalizePlaceName(attrGet(row, "adm1_en"));
-      if (d !== normalizePlaceName(divWanted)) continue;
+      const d = String(attrGet(row, "adm1_en") ?? "").trim().toLowerCase();
+      if (d !== divWanted) continue;
     }
     const u = String(attrGet(row, "Unit") ?? "").trim();
     if (u) units.add(u);
@@ -467,6 +455,11 @@ export async function queryCrimeAggregates(options: {
   };
 }
 
+/**
+ * Join Crime_Data aggregates onto geometry features.
+ * Matches primarily by Custom_Unit_Code, then by Unit name.
+ * Crime field values are coerced to numbers for symbology.
+ */
 export async function queryJoinedCrimeAttributes(options: {
   map: MapLike;
   level: AdminLevel;
@@ -486,6 +479,7 @@ export async function queryJoinedCrimeAttributes(options: {
     crimeFilters: options.crimeFilters,
   });
 
+  // Primary index: Custom_Unit_Code → aggregated crime row
   const byCode = new Map<string, Record<string, unknown>>();
   const byUnitName = new Map<string, Record<string, unknown>>();
   for (const row of crime.byUnit) {
@@ -499,25 +493,13 @@ export async function queryJoinedCrimeAttributes(options: {
     }
   }
 
+  /**
+   * From hosted admin table (Division.csv etc.):
+   *   adminName (normalized) → list of Custom_Unit_Code values
+   * Geometry only has adm*_en; crime is by code — this is the bridge.
+   */
   const codesByAdminName = new Map<string, string[]>();
   const unitsByAdminName = new Map<string, string[]>();
-
-  const STATIC_DIVISION_CODES: Record<string, string[]> = {
-    barisal: ["10", "11"],
-    dhaka: ["30", "31", "32"],
-    chittagong: ["20", "21"],
-    khulna: ["40", "41"],
-    rajshahi: ["50", "51"],
-    rangpur: ["55", "56"],
-    mymensingh: ["45"],
-    sylhet: ["60", "61"],
-  };
-  if (options.level.id === "division") {
-    for (const [name, codes] of Object.entries(STATIC_DIVISION_CODES)) {
-      codesByAdminName.set(name, [...codes]);
-    }
-  }
-
   try {
     const adminTable = findAdminTable(options.map, options.level.id);
     if (adminTable) {
@@ -526,13 +508,10 @@ export async function queryJoinedCrimeAttributes(options: {
         const rawName = String(attrGet(row, options.level.nameField) ?? "").trim();
         const name = normalizePlaceName(rawName);
         if (!name) continue;
-        const code = String(
-          attrGet(row, "Custom_Unit_Code") ?? attrGet(row, "custom_unit_code") ?? "",
-        ).trim();
+        const code = String(attrGet(row, "Custom_Unit_Code") ?? attrGet(row, "custom_unit_code") ?? "").trim();
         const unit = String(attrGet(row, "Unit") ?? "").trim();
-        const nameKeys = Array.from(
-          new Set([name, rawName.toLowerCase(), normalizePlaceName(rawName)].filter(Boolean)),
-        );
+        // Index under normalized + raw lower so geometry spelling always hits
+        const nameKeys = Array.from(new Set([name, rawName.toLowerCase()].filter(Boolean)));
         for (const nk of nameKeys) {
           if (code) {
             const list = codesByAdminName.get(nk) ?? [];
@@ -584,8 +563,6 @@ export async function queryJoinedCrimeAttributes(options: {
     return any ? sums : null;
   };
 
-  // Use "*" only. Division layers lack adm2/3/4; requesting missing fields
-  // causes ArcGIS 500 → "Symbology apply failed".
   const layerFeatures = await options.map.queryAttributes(options.layer, {
     where: options.where || options.layer.definitionExpression || "1=1",
     outFields: ["*"],
@@ -594,74 +571,83 @@ export async function queryJoinedCrimeAttributes(options: {
     num: 50_000,
   });
 
-  type AdminBucket = {
-    adminNameRaw: string;
-    attrs: Record<string, unknown>;
-    codes: Set<string>;
-    units: Set<string>;
-  };
-  const buckets = new Map<string, AdminBucket>();
-  for (const f of layerFeatures) {
+  let merged = layerFeatures.map((f) => {
     const attrs = { ...(f.attributes ?? {}) };
-    const adminNameRaw = String(attrGet(attrs, options.level.nameField) ?? "").trim();
-    const adminName = normalizePlaceName(adminNameRaw) || `_oid_${buckets.size}`;
     const featCode = String(attrGet(attrs, "Custom_Unit_Code") ?? "").trim();
     const featUnit = String(attrGet(attrs, "Unit") ?? "").trim();
-    let bucket = buckets.get(adminName);
-    if (!bucket) {
-      bucket = { adminNameRaw, attrs, codes: new Set(), units: new Set() };
-      buckets.set(adminName, bucket);
-    }
-    if (featCode) bucket.codes.add(featCode);
-    if (featUnit) bucket.units.add(featUnit);
-  }
+    const adminNameRaw = String(attrGet(attrs, options.level.nameField) ?? "").trim();
+    const adminName = normalizePlaceName(adminNameRaw);
 
-  let merged: Array<Record<string, unknown>> = [];
-  for (const [adminName, bucket] of buckets) {
-    let hit: Record<string, number> | null = null;
+    let hit: Record<string, unknown> | null = null;
 
-    if (bucket.codes.size) {
-      hit = sumCrimeForCodes(Array.from(bucket.codes));
+    // 1) Direct Custom_Unit_Code on the geometry feature
+    if (featCode) {
+      hit = byCode.get(featCode.toLowerCase()) ?? null;
     }
-    if (!hit && adminName) {
+    // 2) Roll up by Custom_Unit_Code via admin table (Division.csv → codes for this adm name)
+    if (!hit && (adminName || adminNameRaw)) {
       const codes = [
         ...(codesByAdminName.get(adminName) ?? []),
-        ...(codesByAdminName.get(bucket.adminNameRaw.toLowerCase()) ?? []),
+        ...(codesByAdminName.get(adminNameRaw.toLowerCase()) ?? []),
       ];
       const uniq = Array.from(new Set(codes));
       if (uniq.length) hit = sumCrimeForCodes(uniq);
     }
-    if (!hit && bucket.units.size) {
-      hit = sumCrimeForUnits(Array.from(bucket.units));
+    // 3) Direct Unit on geometry
+    if (!hit && featUnit) {
+      hit =
+        byUnitName.get(featUnit.toLowerCase()) ||
+        byUnitName.get(normalizePlaceName(featUnit)) ||
+        null;
     }
+    // 4) Roll up by Unit name via admin table (fallback only)
     if (!hit && adminName) {
       const units = unitsByAdminName.get(adminName) ?? [];
       if (units.length) hit = sumCrimeForUnits(units);
     }
 
-    const next: Record<string, unknown> = { ...bucket.attrs };
-    if (bucket.adminNameRaw) {
-      next[options.level.nameField] = bucket.adminNameRaw;
+    const next: Record<string, unknown> = { ...attrs };
+    if (adminName && !attrGet(next, options.level.nameField)) {
+      next[options.level.nameField] = attrGet(attrs, options.level.nameField);
     }
     for (const name of options.fieldNames) {
       if (hit) {
-        const n = Number(hit[name]);
+        const n = Number(attrGet(hit, name));
         next[name] = Number.isFinite(n) ? n : 0;
       } else {
         next[name] = 0;
       }
     }
-    merged.push(next);
+    return next;
+  });
+
+  // One row per admin name (sum if duplicates)
+  const byAdmin = new Map<string, Record<string, unknown>>();
+  for (const row of merged) {
+    const name = normalizePlaceName(attrGet(row, options.level.nameField));
+    if (!name) {
+      byAdmin.set(`_oid_${byAdmin.size}`, row);
+      continue;
+    }
+    const existing = byAdmin.get(name);
+    if (!existing) {
+      byAdmin.set(name, { ...row });
+      continue;
+    }
+    for (const fname of options.fieldNames) {
+      const a = Number(attrGet(existing, fname)) || 0;
+      const b = Number(attrGet(row, fname)) || 0;
+      existing[fname] = a + b;
+    }
   }
+  merged = Array.from(byAdmin.values());
 
   if (options.crimeFilters?.unit) {
     const u = options.crimeFilters.unit.trim().toLowerCase();
-    const uNorm = normalizePlaceName(options.crimeFilters.unit);
     merged = merged.filter((r) => {
       const unit = normalizeKeyPart(attrGet(r, "Unit"));
-      const unitN = normalizePlaceName(attrGet(r, "Unit"));
       const code = normalizeKeyPart(attrGet(r, "Custom_Unit_Code"));
-      return unit === u || unitN === uNorm || code === u;
+      return unit === u || code === u;
     });
   }
 
@@ -692,103 +678,18 @@ export async function unitsForLevelSelection(options: {
   where?: string;
   geometry?: unknown | null;
 }): Promise<string[]> {
-  const layerFeatures = await options.map.queryAttributes(options.layer, {
-    where: options.where || options.layer.definitionExpression || "1=1",
-    outFields: ["*"],
-    returnGeometry: false,
+  const rows = await queryJoinedAttributes({
+    map: options.map,
+    level: options.level,
+    layer: options.layer,
+    where: options.where,
     geometry: options.geometry,
-    num: 50_000,
+    outFields: ["Unit", "Custom_Unit_Code", options.level.nameField],
   });
   const units = new Set<string>();
-  for (const f of layerFeatures) {
-    const row = f.attributes ?? {};
+  for (const row of rows) {
     const u = String(attrGet(row, "Unit") ?? "").trim();
-    const code = String(attrGet(row, "Custom_Unit_Code") ?? "").trim();
-    if (u) {
-      units.add(u);
-      units.add(normalizePlaceName(u));
-    }
-    if (code) {
-      units.add(code);
-      units.add(code.toLowerCase());
-    }
+    if (u) units.add(u);
   }
   return Array.from(units);
-}
-
-export type CrimeTrendPoint = {
-  /** year number as string, or month name */
-  period: string;
-  /** field id → summed value */
-  values: Record<string, number>;
-};
-
-/**
- * Build yearly and monthly trend series for selected crime fields.
- * - yearly: sum across months for each year (respects unit/month filters)
- * - monthly: sum across years for each month (respects unit/year filters)
- *   → "aggregated all year" when year filter is empty
- */
-export async function queryCrimeTrends(options: {
-  map: MapLike;
-  fieldNames: string[];
-  crimeFilters?: Partial<CrimeFilters> | null;
-  units?: string[] | null;
-}): Promise<{ yearly: CrimeTrendPoint[]; monthly: CrimeTrendPoint[] }> {
-  const table = findCrimeTable(options.map);
-  if (!table || !options.fieldNames.length) {
-    return { yearly: [], monthly: [] };
-  }
-  const { rows } = await loadTableRows(options.map, table);
-  const unitSet =
-    options.units?.length
-      ? new Set(options.units.map((u) => u.trim().toLowerCase()).filter(Boolean))
-      : null;
-
-  // Yearly: ignore month filter so full-year series is visible when only year is unset;
-  // still apply unit filter. When a specific year is selected, yearly chart still shows all years
-  // but monthly is scoped to that year via rowMatchesCrimeFilters.
-  const byYear = new Map<string, Record<string, number>>();
-  const byMonth = new Map<string, Record<string, number>>();
-
-  for (const row of rows) {
-    if (!rowMatchesCrimeFilters(row, options.crimeFilters, unitSet)) continue;
-
-    const y = String(attrGet(row, "year") ?? "").trim();
-    const m = String(attrGet(row, "month") ?? "").trim();
-
-    if (y) {
-      let bag = byYear.get(y);
-      if (!bag) {
-        bag = Object.fromEntries(options.fieldNames.map((f) => [f, 0]));
-        byYear.set(y, bag);
-      }
-      for (const name of options.fieldNames) {
-        const n = Number(attrGet(row, name));
-        if (Number.isFinite(n)) bag[name] = (bag[name] ?? 0) + n;
-      }
-    }
-    if (m) {
-      let bag = byMonth.get(m);
-      if (!bag) {
-        bag = Object.fromEntries(options.fieldNames.map((f) => [f, 0]));
-        byMonth.set(m, bag);
-      }
-      for (const name of options.fieldNames) {
-        const n = Number(attrGet(row, name));
-        if (Number.isFinite(n)) bag[name] = (bag[name] ?? 0) + n;
-      }
-    }
-  }
-
-  const yearly: CrimeTrendPoint[] = [...byYear.entries()]
-    .sort((a, b) => Number(a[0]) - Number(b[0]) || a[0].localeCompare(b[0]))
-    .map(([period, values]) => ({ period, values }));
-
-  const monthly: CrimeTrendPoint[] = sortMonths([...byMonth.keys()]).map((period) => ({
-    period,
-    values: byMonth.get(period) ?? {},
-  }));
-
-  return { yearly, monthly };
 }
