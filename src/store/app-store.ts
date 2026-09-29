@@ -16,10 +16,12 @@ import { getMapController } from "@/lib/gis/map-controller";
 import {
   loadCrimeFilterOptions,
   queryCrimeAggregates,
+  queryCrimeTrends,
   queryJoinedAttributes,
   queryJoinedCrimeAttributes,
   schemaForLevel,
   sumJoinedFields,
+  type CrimeTrendPoint,
 } from "@/lib/gis/table-join";
 import { uniqueSorted } from "@/lib/utils";
 import { buildBoundaryRenderer, buildChartRenderer, describeMethod, type AppliedLegend } from "@/lib/symbology/renderers";
@@ -120,6 +122,8 @@ type AppState = {
   mapIncidentKpis: KpiValue[];
   ranking: RankingRow[];
   composition: CompositionSlice[];
+  /** Crimes group: yearly + monthly series for top crime fields */
+  crimeTrends: { yearly: CrimeTrendPoint[]; monthly: CrimeTrendPoint[] };
   featureCount: number;
   analyticsLoading: boolean;
   leftOpen: boolean;
@@ -200,6 +204,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   mapIncidentKpis: [],
   ranking: [],
   composition: [],
+  crimeTrends: { yearly: [], monthly: [] },
   featureCount: 0,
   analyticsLoading: false,
   leftOpen: true,
@@ -567,12 +572,29 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
       }
 
+      // Trends for Crimes analytics (respect Unit / Year / Month filters)
+      let crimeTrends: { yearly: CrimeTrendPoint[]; monthly: CrimeTrendPoint[] } = {
+        yearly: [],
+        monthly: [],
+      };
+      try {
+        const trendFields = [...MAP_CRIME_KPI_IDS];
+        crimeTrends = await queryCrimeTrends({
+          map,
+          fieldNames: trendFields,
+          crimeFilters,
+        });
+      } catch {
+        /* optional */
+      }
+
       if (requestId !== analyticsRequestId) return;
       set({
         kpis: kpiValues,
         mapIncidentKpis,
         ranking,
         composition,
+        crimeTrends,
         featureCount: count,
         analyticsLoading: false,
         analyticsMetric: primaryId ?? state.analyticsMetric,
