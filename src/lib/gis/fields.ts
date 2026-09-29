@@ -85,7 +85,7 @@ function resolveFieldCore(schema: FieldInfo[], canonical: string): FieldInfo | n
   return null;
 }
 
-/** Resolve against schema without Scale (*_S100) preference — use for analytics/ranking. */
+/** Resolve without Scale (*_S100) — for analytics / ranking absolute values. */
 export function resolveFieldRaw(schema: FieldInfo[], canonical: string): FieldInfo | null {
   return resolveFieldCore(schema, canonical);
 }
