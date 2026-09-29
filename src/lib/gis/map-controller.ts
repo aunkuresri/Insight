@@ -182,159 +182,6 @@ async function loadEsri(): Promise<EsriModules> {
   };
 }
 
-
-/** Persisted chart placement points (survives page reload). */
-const CHART_CENTER_DB = "insight-hub-chart-centers";
-const CHART_CENTER_STORE = "centers";
-const CHART_CENTER_DB_VERSION = 1;
-
-type ChartCenterEntry = {
-  normName: string;
-  name: string;
-  geometry: unknown;
-  attrs: Record<string, unknown>;
-};
-
-/** Module-level cache: each static JSON file is fetched & parsed only once per page load. */
-const staticCentersByFile = new Map<string, Promise<ChartCenterEntry[] | null>>();
-
-function loadStaticChartCenters(
-  file: string,
-  nameKey: string,
-  normPlace: (v: unknown) => string,
-): Promise<ChartCenterEntry[] | null> {
-  const cacheKey = `${file}::${nameKey}`;
-  let pending = staticCentersByFile.get(cacheKey);
-  if (pending) return pending;
-
-  pending = (async () => {
-    try {
-      const res = await fetch(`/chart-centers/${file}`);
-      if (!res.ok) return null;
-      const points = (await res.json()) as Array<Record<string, unknown>>;
-      const centers: ChartCenterEntry[] = [];
-      for (const p of points) {
-        const name = String(p[nameKey] ?? "").trim();
-        if (!name) continue;
-        const x = Number(p.x);
-        const y = Number(p.y);
-        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-        centers.push({
-          normName: normPlace(name),
-          name,
-          geometry: {
-            type: "point",
-            x,
-            y,
-            spatialReference: { wkid: Number(p.wkid) || 4326 },
-          },
-          attrs: {},
-        });
-      }
-      return centers.length ? centers : null;
-    } catch {
-      return null;
-    }
-  })();
-
-  staticCentersByFile.set(cacheKey, pending);
-  return pending;
-}
-
-function openChartCenterDb(): Promise<IDBDatabase | null> {
-  if (typeof indexedDB === "undefined") return Promise.resolve(null);
-  return new Promise((resolve) => {
-    try {
-      const req = indexedDB.open(CHART_CENTER_DB, CHART_CENTER_DB_VERSION);
-      req.onerror = () => resolve(null);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(CHART_CENTER_STORE)) {
-          db.createObjectStore(CHART_CENTER_STORE);
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
-async function idbGetCenters(key: string): Promise<ChartCenterEntry[] | null> {
-  const db = await openChartCenterDb();
-  if (!db) return null;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(CHART_CENTER_STORE, "readonly");
-      const store = tx.objectStore(CHART_CENTER_STORE);
-      const req = store.get(key);
-      req.onsuccess = () => {
-        const v = req.result;
-        resolve(Array.isArray(v) ? (v as ChartCenterEntry[]) : null);
-      };
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
-async function idbSetCenters(key: string, centers: ChartCenterEntry[]): Promise<void> {
-  const db = await openChartCenterDb();
-  if (!db) return;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(CHART_CENTER_STORE, "readwrite");
-      const store = tx.objectStore(CHART_CENTER_STORE);
-      store.put(centers, key);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
-}
-
-async function idbClearCenters(): Promise<void> {
-  const db = await openChartCenterDb();
-  if (!db) return;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(CHART_CENTER_STORE, "readwrite");
-      tx.objectStore(CHART_CENTER_STORE).clear();
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
-}
-
-/** Strip geometry to a plain serializable point for IndexedDB. */
-function serializeChartPoint(g: unknown): Record<string, unknown> | null {
-  if (!g || typeof g !== "object") return null;
-  const p = g as {
-    type?: string;
-    x?: number;
-    y?: number;
-    longitude?: number;
-    latitude?: number;
-    spatialReference?: { wkid?: number; latestWkid?: number };
-  };
-  const x = typeof p.x === "number" ? p.x : typeof p.longitude === "number" ? p.longitude : null;
-  const y = typeof p.y === "number" ? p.y : typeof p.latitude === "number" ? p.latitude : null;
-  if (x == null || y == null) return null;
-  const sr = p.spatialReference;
-  return {
-    type: "point",
-    x,
-    y,
-    spatialReference: sr
-      ? { wkid: sr.wkid ?? sr.latestWkid, latestWkid: sr.latestWkid ?? sr.wkid }
-      : { wkid: 4326 },
-  };
-}
-
 export class MapController {
   view: EsriMapView | null = null;
   webmap: EsriWebMap | null = null;
@@ -362,18 +209,13 @@ export class MapController {
   >();
 
   /**
-   * Cached chart placement points (one per admin unit).
-   * Key = `${layerId}::${definitionExpression}`.
-   * First apply builds this; later applies only rejoin attribute values.
+   * Cached centroids (one point per admin unit) for fast chart layer builds.
+   * Keyed by source layer id → normalized admin name → { geometry, attrs, name }.
+   * Built once per layer; reused on every subsequent chart apply.
    */
-  private chartCenterCache = new Map<
+  private centroidCache = new Map<
     string,
-    Array<{
-      normName: string;
-      name: string;
-      geometry: unknown;
-      attrs: Record<string, unknown>;
-    }>
+    Map<string, { geometry: unknown; attrs: Record<string, unknown>; name: string }>
   >();
 
   private initialViewpoint: unknown = null;
@@ -1114,8 +956,6 @@ export class MapController {
       returnGeometry?: boolean;
       returnDistinctValues?: boolean;
       geometry?: unknown | null;
-      /** Simplify geometries (map units). Speeds chart placement queries a lot. */
-      maxAllowableOffset?: number;
     } = {},
   ): Promise<EsriFeature[]> {
     const where = options.where || layer.definitionExpression || "1=1";
@@ -1130,9 +970,6 @@ export class MapController {
     if (options.geometry) {
       query.geometry = options.geometry;
       query.spatialRelationship = "intersects";
-    }
-    if (options.maxAllowableOffset != null && options.maxAllowableOffset > 0) {
-      query.maxAllowableOffset = options.maxAllowableOffset;
     }
     const result = await layer.queryFeatures(query);
     return result.features ?? [];
@@ -1326,12 +1163,6 @@ export class MapController {
   }
 
   /** Remove client-side joined chart layers and restore original chart visibility. */
-  /** Drop cached chart placement points (next apply rebuilds centers). */
-  clearChartCenterCache(): void {
-    this.chartCenterCache.clear();
-    void idbClearCenters();
-  }
-
   clearJoinedChartLayers(): void {
     if (!this.webmap) {
       this.joinedChartLayers.clear();
@@ -1361,11 +1192,128 @@ export class MapController {
     return null;
   }
 
+  /** Normalize place names so geometry labels match table labels. */
+  private normPlace(value: unknown): string {
+    let s = String(value ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+    s = s.replace(/\bbarishal\b/g, "barisal");
+    s = s.replace(/\bchattogram\b/g, "chittagong");
+    s = s.replace(/\bbogura\b/g, "bogra");
+    s = s.replace(/\bjashore\b/g, "jessore");
+    s = s.replace(/\bcumilla\b/g, "comilla");
+    return s;
+  }
+
   /**
-   * Apply a pie-chart renderer using joined table values.
-   * Point centers load from public/chart-centers/*.json (fast for all users),
-   * then fall back to IndexedDB / geometry query if needed.
-   * Later applies only rejoin values and update the existing client layer.
+   * Build (once) a point-centroid cache for a chart/boundary layer.
+   * One entry per admin unit = union of all polygon parts → centroid.
+   * Subsequent chart applies reuse this cache (no re-query / re-centroid).
+   */
+  private async ensureCentroidCache(
+    layer: EsriLayer,
+    keyField: string,
+  ): Promise<Map<string, { geometry: unknown; attrs: Record<string, unknown>; name: string }>> {
+    const existing = this.centroidCache.get(layer.id);
+    if (existing && existing.size > 0) return existing;
+
+    const where = "1=1"; // full layer; filters applied later via attributes / definitionExpression
+    const features = await this.queryAttributes(layer, {
+      where,
+      outFields: ["*"],
+      returnGeometry: true,
+      num: 50_000,
+    });
+
+    const byName = new Map<
+      string,
+      { name: string; geometries: unknown[]; attrs: Record<string, unknown> }
+    >();
+    for (const f of features) {
+      const attrs = { ...(f.attributes ?? {}) };
+      let name = "";
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k.toLowerCase() === keyField.toLowerCase()) {
+          name = String(v ?? "").trim();
+          break;
+        }
+      }
+      if (!name || !f.geometry) continue;
+      const nk = this.normPlace(name);
+      const entry = byName.get(nk);
+      if (entry) {
+        entry.geometries.push(f.geometry);
+      } else {
+        byName.set(nk, { name, geometries: [f.geometry], attrs });
+      }
+    }
+
+    let unionGeoms: ((gs: unknown[]) => unknown) | null = null;
+    let toCentroid: ((g: unknown) => unknown) | null = null;
+    try {
+      const geMod = await import("@arcgis/core/geometry/geometryEngine.js");
+      const ge = geMod as {
+        union?: (gs: unknown[]) => unknown;
+        centroid?: (g: unknown) => unknown;
+        default?: {
+          union?: (gs: unknown[]) => unknown;
+          centroid?: (g: unknown) => unknown;
+        };
+      };
+      unionGeoms = ge.union ?? ge.default?.union ?? null;
+      toCentroid = ge.centroid ?? ge.default?.centroid ?? null;
+    } catch {
+      unionGeoms = null;
+      toCentroid = null;
+    }
+
+    const cache = new Map<
+      string,
+      { geometry: unknown; attrs: Record<string, unknown>; name: string }
+    >();
+    for (const { name, geometries, attrs } of byName.values()) {
+      let geom: unknown = geometries[0];
+      try {
+        let combined: unknown = geometries[0];
+        if (geometries.length > 1 && unionGeoms) {
+          const u = unionGeoms(geometries);
+          if (u) combined = u;
+        }
+        if (toCentroid && combined) {
+          const c = toCentroid(combined);
+          if (c) geom = c;
+        } else if (combined) {
+          geom = combined;
+        }
+      } catch {
+        if (toCentroid && geometries[0]) {
+          try {
+            const c = toCentroid(geometries[0]);
+            if (c) geom = c;
+          } catch {
+            geom = geometries[0];
+          }
+        }
+      }
+      cache.set(this.normPlace(name), { geometry: geom, attrs, name });
+    }
+
+    this.centroidCache.set(layer.id, cache);
+    return cache;
+  }
+
+  /** Drop cached centroids (e.g. after web map swap). Chart apply will rebuild. */
+  clearCentroidCache(layerId?: string): void {
+    if (layerId) {
+      this.centroidCache.delete(layerId);
+    } else {
+      this.centroidCache.clear();
+    }
+  }
+
+  /**
+   * Apply a pie-chart (or any) renderer using joined table values.
+   * Builds a client-side FeatureLayer from cached unit centroids so attributes
+   * exist on features. First call per layer builds the centroid cache; later
+   * calls are fast (no polygon query / union).
    */
   async applyJoinedChartRenderer(options: {
     layer: EsriLayer;
@@ -1373,29 +1321,18 @@ export class MapController {
     rows: Array<Record<string, unknown>>;
     keyField: string;
     valueFields: string[];
+    /** Optional size driver field (indicator). When omitted, size = sum of pie slices. */
+    sizeField?: string | null;
   }): Promise<void> {
     if (!this.modules || !this.webmap) return;
-    const { layer, rendererJson, rows, keyField, valueFields } = options;
+    const { layer, rows, keyField, valueFields, sizeField } = options;
+    // Clone renderer so we can rewrite size visual variable safely
+    const rendererJson = JSON.parse(JSON.stringify(options.rendererJson)) as EsriRenderer;
 
-    const yieldToUi = () => new Promise<void>((r) => setTimeout(r, 0));
-
-    const normPlace = (value: unknown): string => {
-      let s = String(value ?? "")
-        .trim()
-        .toLowerCase()
-        .replace(/\s+/g, " ");
-      s = s.replace(/\bbarishal\b/g, "barisal");
-      s = s.replace(/\bchattogram\b/g, "chittagong");
-      s = s.replace(/\bbogura\b/g, "bogra");
-      s = s.replace(/\bjashore\b/g, "jessore");
-      s = s.replace(/\bcumilla\b/g, "comilla");
-      return s;
-    };
-
+    // Index joined rows by admin name (+ Unit / Custom_Unit_Code fallbacks)
     const byKey = new Map<string, Record<string, unknown>>();
     const addKey = (k: string, row: Record<string, unknown>) => {
-      const raw = String(k ?? "").trim();
-      const nk = normPlace(raw);
+      const nk = this.normPlace(k);
       if (!nk) return;
       const prev = byKey.get(nk);
       if (!prev) {
@@ -1414,259 +1351,117 @@ export class MapController {
     };
     for (const row of rows) {
       for (const [k, v] of Object.entries(row)) {
-        if (k.toLowerCase() === keyField.toLowerCase()) addKey(String(v ?? ""), row);
+        if (k.toLowerCase() === keyField.toLowerCase()) {
+          addKey(String(v ?? ""), row);
+        }
       }
       for (const alt of ["adm1_en", "adm2_en", "adm3_en", "adm4_en", "Unit", "Custom_Unit_Code"]) {
         for (const [k, v] of Object.entries(row)) {
-          if (k.toLowerCase() === alt.toLowerCase()) addKey(String(v ?? ""), row);
+          if (k.toLowerCase() === alt.toLowerCase()) {
+            addKey(String(v ?? ""), row);
+          }
         }
       }
     }
 
-    const oidField = layer.objectIdField || "OBJECTID";
-    const baseWhere = layer.definitionExpression || "1=1";
-    const cacheKey = `${layer.id}::${baseWhere}::${keyField}`;
+    const vv = (rendererJson.visualVariables as Array<Record<string, unknown>> | undefined) ?? [];
+    const sizeVV = vv.find((v) => String(v.type) === "sizeInfo");
+    // Explicit size field from Apply panel; never guess from last valueField
+    const sizeFieldHint = (sizeField && String(sizeField).trim()) || null;
 
-    const extentCenter = (g: unknown): unknown | null => {
-      const geom = g as {
-        extent?: {
-          center?: unknown;
-          xmin?: number;
-          xmax?: number;
-          ymin?: number;
-          ymax?: number;
-          spatialReference?: unknown;
-        };
-        spatialReference?: unknown;
-        centroid?: unknown;
-        type?: string;
-      } | null;
-      if (!geom) return null;
-      if (geom.type === "point") return geom;
-      if (geom.centroid) return geom.centroid;
-      const ext = geom.extent;
-      if (ext?.center) return ext.center;
-      if (
-        ext &&
-        typeof ext.xmin === "number" &&
-        typeof ext.xmax === "number" &&
-        typeof ext.ymin === "number" &&
-        typeof ext.ymax === "number"
-      ) {
-        return {
-          type: "point",
-          x: (ext.xmin + ext.xmax) / 2,
-          y: (ext.ymin + ext.ymax) / 2,
-          spatialReference: ext.spatialReference ?? geom.spatialReference,
-        };
+    const attrNum = (row: Record<string, unknown> | undefined, field: string): number => {
+      if (!row || !field) return 0;
+      if (field in row) {
+        const n = Number(row[field]);
+        return Number.isFinite(n) ? Math.max(0, n) : 0;
       }
-      return null;
-    };
-
-    const extentArea = (g: unknown): number => {
-      const ext = (
-        g as {
-          extent?: {
-            width?: number;
-            height?: number;
-            xmin?: number;
-            xmax?: number;
-            ymin?: number;
-            ymax?: number;
-          };
-        } | null
-      )?.extent;
-      if (!ext) return 0;
-      if (typeof ext.width === "number" && typeof ext.height === "number") {
-        return Math.abs(ext.width * ext.height);
-      }
-      if (
-        typeof ext.xmin === "number" &&
-        typeof ext.xmax === "number" &&
-        typeof ext.ymin === "number" &&
-        typeof ext.ymax === "number"
-      ) {
-        return Math.abs((ext.xmax - ext.xmin) * (ext.ymax - ext.ymin));
+      const lower = field.toLowerCase();
+      for (const [k, v] of Object.entries(row)) {
+        if (k.toLowerCase() === lower) {
+          const n = Number(v);
+          return Number.isFinite(n) ? Math.max(0, n) : 0;
+        }
       }
       return 0;
     };
 
-    // Memory → static JSON (public/chart-centers, fetched once) → IndexedDB → compute once
-    let centers = this.chartCenterCache.get(cacheKey);
+    /** Size = selected size field, else sum of pie slice fields. */
+    const sizeOf = (hit: Record<string, unknown> | undefined): number => {
+      if (!hit) return 0;
+      if (sizeFieldHint) return attrNum(hit, sizeFieldHint);
+      let total = 0;
+      for (const vf of valueFields) total += attrNum(hit, vf);
+      return total;
+    };
 
-    if (!centers) {
-      const keyLower = keyField.toLowerCase();
-      const titleLower = (layer.title || "").toLowerCase();
-      let staticFile: string | null = null;
-      let nameKey = "adm1_en";
-      if (keyLower === "adm1_en" || titleLower.includes("division")) {
-        staticFile = "division.json";
-        nameKey = "adm1_en";
-      } else if (keyLower === "adm2_en" || titleLower.includes("district")) {
-        staticFile = "district.json";
-        nameKey = "adm2_en";
-      } else if (keyLower === "adm3_en" || titleLower.includes("upazila")) {
-        staticFile = "upazila.json";
-        nameKey = "adm3_en";
-      } else if (keyLower === "adm4_en" || titleLower.includes("union")) {
-        staticFile = "union.json";
-        nameKey = "adm4_en";
-      }
+    const cache = await this.ensureCentroidCache(layer, keyField);
+    const oidField = layer.objectIdField || "OBJECTID";
 
-      if (staticFile) {
-        const fromStatic = await loadStaticChartCenters(staticFile, nameKey, normPlace);
-        if (fromStatic?.length) {
-          centers = fromStatic;
-          this.chartCenterCache.set(cacheKey, centers);
-          // skip IndexedDB write for large static sets (union ~5k) — memory cache is enough
-          if (centers.length < 1000) void idbSetCenters(cacheKey, centers);
-        }
-      }
-    }
-
-    if (!centers) {
-      const fromDisk = await idbGetCenters(cacheKey);
-      if (fromDisk?.length) {
-        centers = fromDisk;
-        this.chartCenterCache.set(cacheKey, centers);
-      }
-    }
-
-    if (!centers) {
-      const byName = new Map<
-        string,
-        { name: string; geometries: unknown[]; attrs: Record<string, unknown> }
-      >();
-
-      try {
-        const features = await this.queryAttributes(layer, {
-          where: baseWhere,
-          outFields: [keyField, oidField].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i),
-          returnGeometry: true,
-          num: 50_000,
-          maxAllowableOffset: 5000,
-        });
-        await yieldToUi();
-
-        let n = 0;
-        for (const f of features) {
-          const attrs = { ...(f.attributes ?? {}) };
-          let name = "";
-          for (const [k, v] of Object.entries(attrs)) {
-            if (k.toLowerCase() === keyField.toLowerCase()) {
-              name = String(v ?? "").trim();
-              break;
-            }
-          }
-          if (!name) continue;
-          const nk = normPlace(name);
-          const geom = (f as { centroid?: unknown }).centroid ?? f.geometry;
-          if (!geom) continue;
-          const entry = byName.get(nk);
-          if (entry) entry.geometries.push(geom);
-          else byName.set(nk, { name, geometries: [geom], attrs });
-          n++;
-          if (n % 400 === 0) await yieldToUi();
-        }
-      } catch {
-        return;
-      }
-
-      centers = [];
-      let i = 0;
-      for (const [nk, { name, geometries }] of byName) {
-        if (!geometries.length) continue;
-        let best: unknown = geometries[0];
-        let bestArea = -1;
-        for (const g of geometries) {
-          const a = extentArea(g);
-          if (a > bestArea) {
-            bestArea = a;
-            best = g;
-          }
-        }
-        const point = extentCenter(best);
-        if (!point) continue;
-        const serial = serializeChartPoint(point) ?? point;
-        centers.push({ normName: nk, name, geometry: serial, attrs: {} });
-        i++;
-        if (i % 400 === 0) await yieldToUi();
-      }
-      this.chartCenterCache.set(cacheKey, centers);
-      void idbSetCenters(cacheKey, centers);
-      await yieldToUi();
-    }
-
-    // Join values onto cached points
-    const graphics: Array<{ geometry: unknown; attributes: Record<string, unknown> }> = [];
+    const graphics: unknown[] = [];
+    const sizeValues: number[] = [];
     let oid = 1;
-    let j = 0;
-    for (const c of centers) {
-      const hit = byKey.get(c.normName);
-      if (!hit) continue;
-
-      const merged: Record<string, unknown> = { [oidField]: oid++, [keyField]: c.name };
+    for (const { geometry, attrs, name } of cache.values()) {
+      const hit = byKey.get(this.normPlace(name));
+      const merged: Record<string, unknown> = { ...attrs, [oidField]: oid++ };
       for (const vf of valueFields) {
-        let val: unknown = 0;
-        if (vf in hit) val = hit[vf];
-        else {
-          for (const [k, v] of Object.entries(hit)) {
-            if (k.toLowerCase() === vf.toLowerCase()) {
-              val = v;
-              break;
-            }
-          }
-        }
-        const n = Number(val);
-        merged[vf] = Number.isFinite(n) ? n : 0;
+        merged[vf] = attrNum(hit, vf);
       }
+      merged[keyField] = name;
 
-      const hasData = valueFields.some((vf) => {
-        const n = Number(merged[vf]);
-        return Number.isFinite(n) && n > 0;
+      // Baked numeric size — reliable for pieChart size visual variable on client layers
+      const chartSize = sizeOf(hit);
+      merged.__chart_size__ = chartSize;
+
+      // Skip empty pies (no slice data)
+      const hasSlice = valueFields.some((vf) => attrNum(hit, vf) > 0);
+      if (!hasSlice && chartSize <= 0) continue;
+      if (!hasSlice) continue;
+
+      sizeValues.push(chartSize);
+      graphics.push({
+        geometry,
+        attributes: merged,
       });
-      if (!hasData) continue;
-
-      graphics.push({ geometry: c.geometry, attributes: merged });
-      j++;
-      if (j % 2000 === 0) await yieldToUi();
     }
 
-    if (!graphics.length) return;
+    if (!graphics.length) {
+      throw new Error(
+        `No chart features could be built for "${layer.title || layer.id}". Check joins and filters.`,
+      );
+    }
 
-    const renderer = this.modules.jsonUtils.fromJSON(rendererJson);
+    // Rewrite size visual variable to use baked __chart_size__ field (not Arcade).
+    // Arcade valueExpression often fails on client-side FeatureLayer graphics → equal sizes.
+    let minDataValue = sizeValues.length ? Math.min(...sizeValues) : 0;
+    let maxDataValue = sizeValues.length ? Math.max(...sizeValues) : 1;
+    if (maxDataValue <= 0) {
+      minDataValue = 0;
+      maxDataValue = 1;
+    } else if (minDataValue === maxDataValue) {
+      // Single value → still allow a range so symbols are not collapsed
+      minDataValue = 0;
+    }
+    const minSize = Number(sizeVV?.minSize) || 12;
+    const maxSize = Number(sizeVV?.maxSize) || 48;
+    const sizeTitle = String(sizeVV?.valueExpressionTitle || sizeVV?.legendOptions || "Size");
 
-    // Fast path: update existing client layer (avoids destroy/create lag)
+    rendererJson.visualVariables = [
+      {
+        type: "sizeInfo",
+        field: "__chart_size__",
+        valueExpressionTitle: sizeTitle,
+        minDataValue,
+        maxDataValue,
+        minSize,
+        maxSize,
+      },
+    ];
+    // Keep a sensible default size when VV cannot apply
+    if (rendererJson.size == null) rendererJson.size = 24;
+
+    // Remove previous joined layer for this source
     const prev = this.joinedChartLayers.get(layer.id);
-    if (prev?.layer) {
-      try {
-        const client = prev.layer as EsriLayer & {
-          renderer?: unknown;
-          applyEdits?: (edits: {
-            addFeatures?: unknown[];
-            deleteFeatures?: unknown[];
-          }) => Promise<unknown>;
-          queryFeatures?: (q: Record<string, unknown>) => Promise<{ features: EsriFeature[] }>;
-        };
-        client.renderer = renderer;
-        if (typeof client.queryFeatures === "function" && typeof client.applyEdits === "function") {
-          const existing = await client.queryFeatures({
-            where: "1=1",
-            outFields: [oidField],
-            returnGeometry: false,
-            num: 50_000,
-          });
-          await yieldToUi();
-          await client.applyEdits({
-            deleteFeatures: existing.features ?? [],
-            addFeatures: graphics,
-          });
-          layer.visible = false;
-          return;
-        }
-      } catch {
-        // fall through to full rebuild
-      }
+    if (prev) {
       try {
         (this.webmap.layers as { remove?: (l: unknown) => void }).remove?.(prev.layer);
       } catch {
@@ -1681,18 +1476,29 @@ export class MapController {
     const fields: Array<{ name: string; type: string; alias?: string }> = [
       { name: oidField, type: "oid" },
       { name: keyField, type: "string" },
+      { name: "__chart_size__", type: "double", alias: "Chart size" },
     ];
     for (const vf of valueFields) {
-      fields.push({ name: vf, type: "double", alias: vf });
+      if (!fields.some((f) => f.name === vf)) {
+        fields.push({ name: vf, type: "double", alias: vf });
+      }
+    }
+    for (const af of ["adm1_en", "adm2_en", "adm3_en", "adm4_en", "Unit", "Custom_Unit_Code"]) {
+      if (!fields.some((f) => f.name === af)) {
+        fields.push({ name: af, type: "string" });
+      }
     }
 
-    const sampleGeom = graphics[0]?.geometry as { spatialReference?: unknown } | undefined;
+    const sampleGeom = (graphics[0] as { geometry?: { spatialReference?: unknown } } | undefined)
+      ?.geometry;
+
+    // Scale dependency: prefer web-map layer values, else ADMIN_LEVELS ranges
     const titleLower = (layer.title || "").trim().toLowerCase();
     const levelMatch = ADMIN_LEVELS.find(
       (l) =>
         l.layerTitles.chart.toLowerCase() === titleLower ||
         l.layerTitles.boundary.toLowerCase() === titleLower ||
-        titleLower.includes(l.id),
+        (layer.title || "").toLowerCase().includes(l.id),
     );
     let minScale = Number(layer.minScale);
     let maxScale = Number(layer.maxScale);
@@ -1703,15 +1509,13 @@ export class MapController {
       maxScale = levelMatch.maxScale;
     }
 
-    await yieldToUi();
-
+    const renderer = this.modules.jsonUtils.fromJSON(rendererJson);
     const client = new FeatureLayer({
       source: graphics,
       objectIdField: oidField,
       fields,
       geometryType: "point",
-      spatialReference:
-        sampleGeom?.spatialReference ?? (layer as { spatialReference?: unknown }).spatialReference,
+      spatialReference: sampleGeom?.spatialReference,
       renderer,
       title: `${layer.title || "Chart"} (data)`,
       listMode: "hide",
@@ -1729,12 +1533,14 @@ export class MapController {
       /* ignore */
     }
 
+    const originalVisible = layer.visible;
     layer.visible = false;
+
     (this.webmap.layers as { add?: (l: unknown) => void }).add?.(client);
     this.joinedChartLayers.set(layer.id, {
       layer: client,
       originalId: layer.id,
-      originalVisible: true,
+      originalVisible,
     });
 
     if (!this.originalRenderers.has(layer.id)) {
@@ -1789,18 +1595,15 @@ export class MapController {
     }
   }
 
-  getScale(): number {
-    return this.view?.scale ?? 0;
-  }
-
-    setPadding(padding: Partial<EsriMapView["padding"]>): void {
+  setPadding(padding: Partial<EsriMapView["padding"]>): void {
     if (!this.view) return;
     this.view.padding = { ...this.view.padding, ...padding };
   }
 
   destroy(): void {
-    this.chartCenterCache.clear();
     this.clearHighlight();
+    this.clearJoinedChartLayers();
+    this.clearCentroidCache();
     for (const h of this.handles) {
       try {
         h.remove();
