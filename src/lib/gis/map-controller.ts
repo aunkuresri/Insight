@@ -954,6 +954,8 @@ export class MapController {
       orderByFields?: string[];
       num?: number;
       returnGeometry?: boolean;
+      /** Prefer service-side centroid (fast) over full polygon geometry. */
+      returnCentroid?: boolean;
       returnDistinctValues?: boolean;
       geometry?: unknown | null;
     } = {},
@@ -967,6 +969,9 @@ export class MapController {
       orderByFields: options.orderByFields,
       returnDistinctValues: options.returnDistinctValues,
     };
+    if (options.returnCentroid) {
+      query.returnCentroid = true;
+    }
     if (options.geometry) {
       query.geometry = options.geometry;
       query.spatialRelationship = "intersects";
@@ -1215,19 +1220,54 @@ export class MapController {
     const existing = this.centroidCache.get(layer.id);
     if (existing && existing.size > 0) return existing;
 
-    const where = "1=1"; // full layer; filters applied later via attributes / definitionExpression
-    const features = await this.queryAttributes(layer, {
-      where,
-      outFields: ["*"],
-      returnGeometry: true,
+    // 1) Prefer static chart-location JSON in /public/chart-locations/{level}.json
+    const fromJson = await this.loadChartLocationsFromJson(layer, keyField);
+    if (fromJson && fromJson.size > 0) {
+      this.centroidCache.set(layer.id, fromJson);
+      return fromJson;
+    }
+
+    // 2) Fallback: service centroids / light geometry query
+    const oid = layer.objectIdField || "OBJECTID";
+    let features = await this.queryAttributes(layer, {
+      where: "1=1",
+      outFields: [oid, keyField],
+      returnGeometry: false,
+      returnCentroid: true,
       num: 50_000,
     });
 
-    const byName = new Map<
+    type Feat = EsriFeature & { centroid?: unknown };
+    const pickGeom = (f: Feat): unknown => f.centroid ?? f.geometry ?? null;
+
+    let withGeom = (features as Feat[]).filter((f) => pickGeom(f));
+    if (withGeom.length < Math.max(1, Math.floor(features.length * 0.2))) {
+      features = await this.queryAttributes(layer, {
+        where: "1=1",
+        outFields: [oid, keyField],
+        returnGeometry: true,
+        num: 50_000,
+      });
+      withGeom = (features as Feat[]).filter((f) => f.geometry);
+    }
+
+    let toCentroid: ((g: unknown) => unknown) | null = null;
+    try {
+      const geMod = await import("@arcgis/core/geometry/geometryEngine.js");
+      const ge = geMod as {
+        centroid?: (g: unknown) => unknown;
+        default?: { centroid?: (g: unknown) => unknown };
+      };
+      toCentroid = ge.centroid ?? ge.default?.centroid ?? null;
+    } catch {
+      toCentroid = null;
+    }
+
+    const cache = new Map<
       string,
-      { name: string; geometries: unknown[]; attrs: Record<string, unknown> }
+      { geometry: unknown; attrs: Record<string, unknown>; name: string }
     >();
-    for (const f of features) {
+    for (const f of withGeom) {
       const attrs = { ...(f.attributes ?? {}) };
       let name = "";
       for (const [k, v] of Object.entries(attrs)) {
@@ -1236,68 +1276,114 @@ export class MapController {
           break;
         }
       }
-      if (!name || !f.geometry) continue;
-      const nk = this.normPlace(name);
-      const entry = byName.get(nk);
-      if (entry) {
-        entry.geometries.push(f.geometry);
-      } else {
-        byName.set(nk, { name, geometries: [f.geometry], attrs });
-      }
-    }
-
-    let unionGeoms: ((gs: unknown[]) => unknown) | null = null;
-    let toCentroid: ((g: unknown) => unknown) | null = null;
-    try {
-      const geMod = await import("@arcgis/core/geometry/geometryEngine.js");
-      const ge = geMod as {
-        union?: (gs: unknown[]) => unknown;
-        centroid?: (g: unknown) => unknown;
-        default?: {
-          union?: (gs: unknown[]) => unknown;
-          centroid?: (g: unknown) => unknown;
-        };
-      };
-      unionGeoms = ge.union ?? ge.default?.union ?? null;
-      toCentroid = ge.centroid ?? ge.default?.centroid ?? null;
-    } catch {
-      unionGeoms = null;
-      toCentroid = null;
-    }
-
-    const cache = new Map<
-      string,
-      { geometry: unknown; attrs: Record<string, unknown>; name: string }
-    >();
-    for (const { name, geometries, attrs } of byName.values()) {
-      let geom: unknown = geometries[0];
-      try {
-        let combined: unknown = geometries[0];
-        if (geometries.length > 1 && unionGeoms) {
-          const u = unionGeoms(geometries);
-          if (u) combined = u;
-        }
-        if (toCentroid && combined) {
-          const c = toCentroid(combined);
+      if (!name) continue;
+      let geom: unknown = pickGeom(f as Feat);
+      if (!geom) continue;
+      const gType = (geom as { type?: string }).type;
+      if (toCentroid && gType && gType !== "point") {
+        try {
+          const c = toCentroid(geom);
           if (c) geom = c;
-        } else if (combined) {
-          geom = combined;
-        }
-      } catch {
-        if (toCentroid && geometries[0]) {
-          try {
-            const c = toCentroid(geometries[0]);
-            if (c) geom = c;
-          } catch {
-            geom = geometries[0];
-          }
+        } catch {
+          /* keep */
         }
       }
-      cache.set(this.normPlace(name), { geometry: geom, attrs, name });
+      const nk = this.normPlace(name);
+      if (!cache.has(nk)) {
+        cache.set(nk, { geometry: geom, attrs, name });
+      }
     }
 
     this.centroidCache.set(layer.id, cache);
     return cache;
+  }
+
+  /**
+   * Load precomputed chart points from public/chart-locations/{division|district|upazila|union}.json
+   * Format: [{ x, y, wkid, adm1_en|adm2_en|… }]
+   */
+  private async loadChartLocationsFromJson(
+    layer: EsriLayer,
+    keyField: string,
+  ): Promise<Map<string, { geometry: unknown; attrs: Record<string, unknown>; name: string }> | null> {
+    const title = (layer.title || "").toLowerCase();
+    let level: string | null = null;
+    if (title.includes("union")) level = "union";
+    else if (title.includes("upazila")) level = "upazila";
+    else if (title.includes("district")) level = "district";
+    else if (title.includes("division")) level = "division";
+    else {
+      const kf = keyField.toLowerCase();
+      if (kf.includes("adm4") || kf === "union") level = "union";
+      else if (kf.includes("adm3") || kf === "upazila") level = "upazila";
+      else if (kf.includes("adm2") || kf === "district") level = "district";
+      else if (kf.includes("adm1") || kf === "division") level = "division";
+    }
+    if (!level) return null;
+
+    try {
+      const res = await fetch(`/chart-locations/${level}.json`, { cache: "force-cache" });
+      if (!res.ok) return null;
+      const data = (await res.json()) as Array<Record<string, unknown>>;
+      if (!Array.isArray(data) || !data.length) return null;
+
+      const PointMod = await import("@arcgis/core/geometry/Point.js");
+      const Point = (PointMod as { default: new (p: unknown) => unknown }).default;
+
+      const nameKeys = [
+        keyField,
+        "adm4_en",
+        "adm3_en",
+        "adm2_en",
+        "adm1_en",
+        "Unit",
+        "name",
+      ];
+
+      const cache = new Map<
+        string,
+        { geometry: unknown; attrs: Record<string, unknown>; name: string }
+      >();
+
+      for (const row of data) {
+        const x = Number(row.x ?? row.lon ?? row.longitude ?? row.X);
+        const y = Number(row.y ?? row.lat ?? row.latitude ?? row.Y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+
+        let name = "";
+        for (const k of nameKeys) {
+          if (!k) continue;
+          for (const [rk, rv] of Object.entries(row)) {
+            if (rk.toLowerCase() === k.toLowerCase() && rv != null && String(rv).trim()) {
+              name = String(rv).trim();
+              break;
+            }
+          }
+          if (name) break;
+        }
+        if (!name) continue;
+
+        const wkid = Number(row.wkid ?? row.spatialReference ?? 4326) || 4326;
+        const geometry = new Point({
+          x,
+          y,
+          spatialReference: { wkid },
+        });
+
+        const nk = this.normPlace(name);
+        if (!cache.has(nk)) {
+          cache.set(nk, {
+            geometry,
+            attrs: { ...row, [keyField]: name },
+            name,
+          });
+        }
+      }
+
+      return cache.size ? cache : null;
+    } catch {
+      return null;
+    }
   }
 
   /** Drop cached centroids (e.g. after web map swap). Chart apply will rebuild. */
