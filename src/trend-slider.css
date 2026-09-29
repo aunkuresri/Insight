@@ -1,0 +1,11 @@
+
+/* Trend period slider (Recharts Brush) — ArcGIS Dashboard style */
+.trend-slider-hint {
+  margin: 4px 0 0;
+  font-size: 10px;
+  color: var(--color-muted, #6a6a6a);
+  text-align: center;
+}
+.trend-body .recharts-brush-slide {
+  fill-opacity: 0.15;
+}
