@@ -161,10 +161,7 @@ function CompareBarCard({
   );
 }
 
-/**
- * Crime trend line chart with an ArcGIS Dashboard–style period slider (Brush).
- * Drag handles to zoom the visible year/month window without changing filters.
- */
+/** Crime trend line chart with period range slider (Brush). */
 function CrimeTrendCard({
   title,
   description,
@@ -187,8 +184,12 @@ function CrimeTrendCard({
   );
   const hasData = data.some((row) => TREND_FIELD_IDS.some((id) => Number(row[id]) > 0));
   const n = data.length;
-  // Default brush shows all periods; user can narrow like Dashboard date slider
   const [brush, setBrush] = useState<{ startIndex?: number; endIndex?: number }>({});
+
+  // Visible window for the main chart (Brush still shows full series underneath)
+  const start = brush.startIndex ?? 0;
+  const end = brush.endIndex ?? Math.max(0, n - 1);
+  const windowed = n > 0 ? data.slice(start, end + 1) : data;
 
   return (
     <article className="chart-card chart-card-wide">
@@ -198,8 +199,21 @@ function CrimeTrendCard({
       </header>
       {hasData ? (
         <div className="chart-body trend-body">
-          <ResponsiveContainer width="100%" height={280}>
-            <LineChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+          {/* Legend outside the chart so it never collides with the brush */}
+          <ul className="trend-legend" aria-label="Crime series">
+            {TREND_FIELD_IDS.map((id, index) => (
+              <li key={id}>
+                <span
+                  className="trend-legend-swatch"
+                  style={{ background: TREND_COLORS[index % TREND_COLORS.length] }}
+                />
+                <span>{labelForField(id)}</span>
+              </li>
+            ))}
+          </ul>
+
+          <ResponsiveContainer width="100%" height={220}>
+            <LineChart data={windowed} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
               <CartesianGrid stroke="var(--color-border)" strokeDasharray="3 3" />
               <XAxis
                 dataKey="period"
@@ -219,10 +233,6 @@ function CrimeTrendCard({
                 contentStyle={tooltipStyle}
                 itemStyle={{ color: "var(--color-fg)" }}
               />
-              <Legend
-                formatter={(value) => labelForField(String(value))}
-                wrapperStyle={{ fontSize: 11 }}
-              />
               {TREND_FIELD_IDS.map((id, index) => (
                 <Line
                   key={id}
@@ -232,33 +242,53 @@ function CrimeTrendCard({
                   strokeWidth={2}
                   dot={false}
                   activeDot={{ r: 3 }}
+                  isAnimationActive={false}
                 />
               ))}
-              {n > 2 ? (
-                <Brush
-                  dataKey="period"
-                  height={28}
-                  stroke="var(--color-accent, #0079c1)"
-                  fill="color-mix(in oklab, var(--color-accent, #0079c1) 12%, #ffffff)"
-                  travellerWidth={10}
-                  startIndex={brush.startIndex ?? 0}
-                  endIndex={brush.endIndex ?? Math.max(0, n - 1)}
-                  onChange={(range) => {
-                    if (!range) return;
-                    setBrush({
-                      startIndex: range.startIndex,
-                      endIndex: range.endIndex,
-                    });
-                  }}
-                  tickFormatter={(v) => String(v)}
-                />
-              ) : null}
             </LineChart>
           </ResponsiveContainer>
+
+          {/* Period range slider below the chart */}
           {n > 2 ? (
-            <p className="trend-slider-hint">
-              Drag the handles on the period slider to zoom the visible range (like ArcGIS Dashboards).
-            </p>
+            <div className="trend-brush-wrap">
+              <ResponsiveContainer width="100%" height={44}>
+                <LineChart data={data} margin={{ top: 4, right: 12, left: 48, bottom: 0 }}>
+                  <XAxis dataKey="period" hide />
+                  <YAxis hide domain={["auto", "auto"]} />
+                  {TREND_FIELD_IDS.slice(0, 1).map((id) => (
+                    <Line
+                      key={id}
+                      type="monotone"
+                      dataKey={id}
+                      stroke="var(--color-border)"
+                      strokeWidth={1}
+                      dot={false}
+                      isAnimationActive={false}
+                    />
+                  ))}
+                  <Brush
+                    dataKey="period"
+                    height={28}
+                    stroke="var(--color-accent, #0079c1)"
+                    fill="color-mix(in oklab, var(--color-accent, #0079c1) 14%, #ffffff)"
+                    travellerWidth={12}
+                    startIndex={start}
+                    endIndex={end}
+                    onChange={(range) => {
+                      if (!range) return;
+                      setBrush({
+                        startIndex: range.startIndex,
+                        endIndex: range.endIndex,
+                      });
+                    }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+              <div className="trend-brush-labels">
+                <span>{data[start]?.period ?? ""}</span>
+                <span>{data[end]?.period ?? ""}</span>
+              </div>
+            </div>
           ) : null}
         </div>
       ) : (
@@ -315,8 +345,8 @@ export function AnalyticsCharts() {
             title="Yearly trend — top crimes"
             description={
               filterHint
-                ? `Totals by year (${filterHint}). Use the period slider to zoom.`
-                : "Totals by year across all periods. Drag the period slider to zoom (ArcGIS Dashboard style)."
+                ? `Totals by year (${filterHint}).`
+                : "Totals by year across all periods."
             }
             series={crimeTrends?.yearly ?? []}
           />
@@ -324,8 +354,8 @@ export function AnalyticsCharts() {
             title="Monthly trend — top crimes"
             description={
               crimeFilters.year
-                ? `Months in ${crimeFilters.year}. Drag the period slider to zoom.`
-                : "Months aggregated across all years. Select a Year filter to scope one year; use the slider to zoom."
+                ? `Months in ${crimeFilters.year}.`
+                : "Months aggregated across all years. Select a Year filter to scope one year."
             }
             series={crimeTrends?.monthly ?? []}
           />
