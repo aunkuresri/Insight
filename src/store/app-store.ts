@@ -48,6 +48,28 @@ export type CompositionSlice = {
   value: number;
 };
 
+export type CrimeFilterKey = "unit" | "year" | "month";
+
+export type CrimeFilters = {
+  unit: string | null;
+  year: string | null;
+  month: string | null;
+};
+
+export type CrimeFilterOptions = {
+  units: string[];
+  years: string[];
+  months: string[];
+};
+
+function emptyCrimeFilters(): CrimeFilters {
+  return { unit: null, year: null, month: null };
+}
+
+function emptyCrimeFilterOptions(): CrimeFilterOptions {
+  return { units: [], years: [], months: [] };
+}
+
 type Toast = { kind: "success" | "danger" | "info"; message: string } | null;
 
 const RANKING_COLUMN_COUNT = 3;
@@ -89,6 +111,8 @@ type AppState = {
   manualLevel: AdminLevelId;
   filters: LocationFilters;
   filterOptions: Record<AdminLevelId, string[]>;
+  crimeFilters: CrimeFilters;
+  crimeFilterOptions: CrimeFilterOptions;
   analyticsGroup: string;
   analyticsMetric: string;
   rankingColumns: string[];
@@ -120,6 +144,7 @@ type AppState = {
   setLevelMode: (mode: "auto" | "manual") => void;
   setManualLevel: (level: AdminLevelId) => void;
   setFilter: (level: AdminLevelId, value: string | null) => Promise<void>;
+  setCrimeFilter: (key: CrimeFilterKey, value: string | null) => Promise<void>;
   clearFilters: () => Promise<void>;
   refreshFilterOptions: () => Promise<void>;
   refreshAnalytics: () => Promise<void>;
@@ -166,6 +191,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   manualLevel: "division",
   filters: emptyFilters(),
   filterOptions: { division: [], district: [], upazila: [], union: [] },
+  crimeFilters: emptyCrimeFilters(),
+  crimeFilterOptions: emptyCrimeFilterOptions(),
   analyticsGroup: initialGroup,
   analyticsMetric: initialColumns[0] ?? getAppConfig().defaultMetric,
   rankingColumns: initialColumns,
@@ -219,19 +246,41 @@ export const useAppStore = create<AppState>((set, get) => ({
   setFilter: async (level, value) => {
     const filters = nextFilters(get().filters, level, value);
     const map = getMapController();
-    if (map) await map.applyFilters(filters);
+    if (map) await map.applyFilters(filters, get().crimeFilters.unit);
     set({ filters, selectionName: null, selectionGeometry: null, selectionInfo: null });
+    await get().refreshFilterOptions();
+    await get().refreshAnalytics();
+  },
+  setCrimeFilter: async (key, value) => {
+    const crimeFilters = { ...get().crimeFilters, [key]: value };
+    // Changing unit clears dependent year/month when needed
+    if (key === "unit") {
+      crimeFilters.year = null;
+      crimeFilters.month = null;
+    } else if (key === "year") {
+      crimeFilters.month = null;
+    }
+    const map = getMapController();
+    if (map) await map.applyFilters(get().filters, crimeFilters.unit);
+    set({ crimeFilters, selectionName: null, selectionGeometry: null, selectionInfo: null });
     await get().refreshFilterOptions();
     await get().refreshAnalytics();
   },
   clearFilters: async () => {
     const filters = emptyFilters();
+    const crimeFilters = emptyCrimeFilters();
     const map = getMapController();
     if (map) {
-      await map.applyFilters(filters);
+      await map.applyFilters(filters, null);
       await map.resetExtent();
     }
-    set({ filters, selectionName: null, selectionGeometry: null, selectionInfo: null });
+    set({
+      filters,
+      crimeFilters,
+      selectionName: null,
+      selectionGeometry: null,
+      selectionInfo: null,
+    });
     await get().refreshFilterOptions();
     await get().refreshAnalytics();
   },
