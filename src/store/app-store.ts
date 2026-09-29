@@ -9,13 +9,7 @@ import {
   type LayerGroupId,
   type LocationFilters,
 } from "@/config/layers";
-import {
-  resolveField,
-  resolveFieldName,
-  resolveFieldRaw,
-  resolveFieldNameRaw,
-  type FieldInfo,
-} from "@/lib/gis/fields";
+import { resolveField, resolveFieldName, type FieldInfo } from "@/lib/gis/fields";
 import { getMapController } from "@/lib/gis/map-controller";
 import { uniqueSorted } from "@/lib/utils";
 import { buildBoundaryRenderer, buildChartRenderer, describeMethod, type AppliedLegend } from "@/lib/symbology/renderers";
@@ -26,8 +20,6 @@ export type RankingRow = {
   columns: Record<string, number>;
 };
 
-
-/** Case-insensitive attribute read (service may change field casing). */
 function attrValue(attrs: Record<string, unknown> | null | undefined, field: string): unknown {
   if (!attrs || !field) return undefined;
   if (Object.prototype.hasOwnProperty.call(attrs, field)) return attrs[field];
@@ -42,6 +34,7 @@ function attrNumber(attrs: Record<string, unknown> | null | undefined, field: st
   const n = Number(attrValue(attrs, field));
   return Number.isFinite(n) ? n : 0;
 }
+
 
 export type KpiValue = {
   id: string;
@@ -302,8 +295,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const schema = map.schemaOf(layer);
       const where = layer.definitionExpression || "1=1";
-      const nameField = resolveFieldNameRaw(schema, level.nameField) ?? level.nameField;
-      // KPIs stay map-linked (selection or extent). Ranking uses filters only (see below).
+      const nameField = resolveFieldName(schema, level.nameField) ?? level.nameField;
       const geometry = state.selectionGeometry ?? map.currentExtent();
       const count = await map.queryCount(layer, where, geometry);
       const group = INDICATOR_GROUPS.find((g) => g.id === state.analyticsGroup);
@@ -319,7 +311,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       >();
       for (const field of [...kpiFieldDefs, ...mapIncidentFieldDefs]) {
         if (statsFieldMap.has(field.id)) continue;
-        const resolved = resolveFieldNameRaw(schema, field.id);
+        const resolved = resolveFieldName(schema, field.id);
         if (!resolved) continue;
         statsFieldMap.set(field.id, {
           statisticType: "sum",
@@ -363,7 +355,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       const compositionFields = groupFields
         .map((f) => {
-          const resolved = resolveFieldRaw(schema, f.id);
+          const resolved = resolveField(schema, f.id);
           return resolved ? { ...f, name: resolved.name } : null;
         })
         .filter(Boolean) as Array<{ id: string; label: string; name: string }>;
@@ -388,29 +380,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       const columnIds = state.rankingColumns.length
         ? state.rankingColumns
         : defaultRankingColumns(state.analyticsGroup);
-      // Ranking uses raw fields (not *_S100 scale attributes).
       const resolvedColumns = columnIds
         .map((id) => {
-          const info = resolveFieldRaw(schema, id);
+          const info = resolveField(schema, id);
           return info ? { id, name: info.name, label: labelForField(id) } : null;
         })
         .filter((c): c is { id: string; name: string; label: string } => c != null);
       let ranking: RankingRow[] = [];
       const primary = resolvedColumns[0];
       if (primary) {
-        const rankingNameField =
-          resolveFieldNameRaw(schema, level.nameField) ?? nameField;
-        const outFields = Array.from(
-          new Set([rankingNameField, ...resolvedColumns.map((c) => c.name)]),
-        );
+        const outFields = Array.from(new Set([nameField, ...resolvedColumns.map((c) => c.name)]));
         const rankingLimit = getAppConfig().rankingRows;
-        // Do not clip ranking to map extent — only selection scopes it.
+        // Ranking uses location filters only (not map extent). Selection still scopes it.
         const rankingGeometry = state.selectionGeometry;
         const features = await map.queryAttributes(layer, {
           where,
           outFields,
           orderByFields: [`${primary.name} DESC`],
-          num: Math.min(50_000, Math.max(rankingLimit * 20, rankingLimit)),
+          num: Math.min(50000, Math.max(rankingLimit * 20, rankingLimit)),
           returnGeometry: false,
           ...(rankingGeometry ? { geometry: rankingGeometry } : {}),
         });
@@ -418,7 +405,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         const byName = new Map<string, RankingRow>();
         for (const feature of features) {
           const attrs = (feature.attributes ?? {}) as Record<string, unknown>;
-          const name = String(attrValue(attrs, rankingNameField) ?? "").trim() || "—";
+          const rawName = attrValue(attrs, nameField);
+          const name = String(rawName ?? "").trim() || "—";
           const columns: Record<string, number> = {};
           for (const col of resolvedColumns) {
             columns[col.id] = attrNumber(attrs, col.name);
