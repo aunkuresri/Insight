@@ -1,11 +1,11 @@
 /**
  * Date Range filter — ArcGIS Dashboard style (From / Until + calendar).
- * Crime_Data is year+month only; selected calendar dates map to year/month periods.
+ * Styles are embedded so the UI works even if date-filter.css is not imported.
+ * Crime_Data is year+month only; calendar dates map to year/month for filtering.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MONTH_ORDER } from "@/config/layers";
 import {
-  dateFilterLabel,
   emptyDateFilter,
   monthIndex,
   type DateFilterState,
@@ -26,7 +26,6 @@ function pad2(n: number) {
   return String(n).padStart(2, "0");
 }
 
-/** Format as M/D/YYYY (ArcGIS-style summary). */
 function fmtShort(y: number, m: number, d: number) {
   return `${m}/${d}/${y}`;
 }
@@ -37,7 +36,6 @@ function fmtInput(y: number, m: number, d: number) {
 
 function parseInput(s: string): { y: number; m: number; d: number } | null {
   const t = s.trim();
-  // MM/DD/YYYY or YYYY-MM-DD
   let m: RegExpMatchArray | null;
   m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
   if (m) {
@@ -69,8 +67,16 @@ function stateToBounds(value: DateFilterState): {
   if (value.mode === "range" || value.mode === "from" || value.mode === "till") {
     const yf = Number(value.yearFrom ?? value.year);
     const yt = Number(value.yearTo ?? value.year);
-    const mf = value.monthFrom ? monthIndex(value.monthFrom) : value.month ? monthIndex(value.month) : 1;
-    const mt = value.monthTo ? monthIndex(value.monthTo) : value.month ? monthIndex(value.month) : 12;
+    const mf = value.monthFrom
+      ? monthIndex(value.monthFrom)
+      : value.month
+        ? monthIndex(value.month)
+        : 1;
+    const mt = value.monthTo
+      ? monthIndex(value.monthTo)
+      : value.month
+        ? monthIndex(value.month)
+        : 12;
     return {
       from:
         value.mode === "till"
@@ -91,10 +97,7 @@ function stateToBounds(value: DateFilterState): {
     const y = Number(value.year);
     const m = value.month ? monthIndex(value.month) : 0;
     if (m) {
-      return {
-        from: { y, m, d: 1 },
-        to: { y, m, d: daysInMonth(y, m) },
-      };
+      return { from: { y, m, d: 1 }, to: { y, m, d: daysInMonth(y, m) } };
     }
     return { from: { y, m: 1, d: 1 }, to: { y, m: 12, d: 31 } };
   }
@@ -130,7 +133,6 @@ function boundsToFilter(
       month: monthName(from.m),
     };
   }
-  // to only
   return {
     ...emptyDateFilter(),
     mode: "till",
@@ -140,6 +142,171 @@ function boundsToFilter(
     month: monthName(to!.m),
   };
 }
+
+/** Embedded styles — do not depend on a separate CSS file. */
+const EMBEDDED_CSS = `
+.dr-root-menu {
+  min-width: 280px;
+  max-width: min(320px, 94vw);
+  padding: 0 !important;
+  background: #ffffff;
+  box-sizing: border-box;
+}
+.dr-summary-head {
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid rgba(0,0,0,0.08);
+}
+.dr-summary-title {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: #6a6a6a;
+}
+.dr-summary-value {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #151515;
+}
+.dr-panel {
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-sizing: border-box;
+}
+.dr-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.dr-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: #151515;
+}
+.dr-input {
+  display: block;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid rgba(0,0,0,0.22);
+  border-radius: 2px;
+  font-size: 13px;
+  color: #151515;
+  background: #fff;
+  width: 100%;
+  box-sizing: border-box;
+}
+.dr-input:focus,
+.dr-input.is-focused {
+  outline: none;
+  border-color: #0079c1;
+  box-shadow: 0 0 0 1px #0079c1;
+}
+.dr-cal-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  margin-top: 2px;
+}
+.dr-cal-title {
+  flex: 1;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: #151515;
+}
+.dr-nav-btn {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  background: transparent;
+  border-radius: 2px;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  color: #151515;
+  padding: 0;
+}
+.dr-nav-btn:hover { background: #f0f0f0; }
+.dr-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: #6a6a6a;
+  padding: 4px 0 2px;
+}
+.dr-weekdays span {
+  display: block;
+  text-align: center;
+}
+.dr-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+.dr-day {
+  height: 32px;
+  width: 100%;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  font-size: 12px;
+  color: #151515;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.dr-day.is-empty {
+  visibility: hidden;
+  cursor: default;
+  pointer-events: none;
+}
+.dr-day:hover:not(.is-empty):not(.is-disabled):not(.is-selected) {
+  background: #f0f0f0;
+}
+.dr-day.is-in-range {
+  background: rgba(0, 121, 193, 0.14);
+  border-radius: 0;
+}
+.dr-day.is-selected {
+  background: #0079c1;
+  color: #fff;
+  font-weight: 600;
+  border-radius: 50%;
+}
+.dr-day.is-disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.dr-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 4px;
+}
+.dr-btn {
+  height: 32px;
+  border: 1px solid rgba(0,0,0,0.18);
+  border-radius: 2px;
+  background: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  color: #0079c1;
+  cursor: pointer;
+}
+.dr-btn:hover {
+  background: #f5f8fb;
+  border-color: #0079c1;
+}
+`;
 
 export function DateFilterControl({
   value,
@@ -176,7 +343,6 @@ export function DateFilterControl({
   const [viewY, setViewY] = useState(() => bounds.to?.y ?? bounds.from?.y ?? maxY);
   const [viewM, setViewM] = useState(() => bounds.to?.m ?? bounds.from?.m ?? now.getMonth() + 1);
 
-  // Sync local editors when external value changes (e.g. Clear filters)
   useEffect(() => {
     const b = stateToBounds(value);
     setFrom(b.from);
@@ -212,7 +378,6 @@ export function DateFilterControl({
     if (focus === "from") {
       setFrom(picked);
       setFromText(fmtInput(y, m, d));
-      // If to is before from, clear to
       let nextTo = to;
       if (to && y * 400 + m * 32 + d > to.y * 400 + to.m * 32 + to.d) {
         nextTo = null;
@@ -260,9 +425,9 @@ export function DateFilterControl({
 
   const firstDow = new Date(viewY, viewM - 1, 1).getDay();
   const dim = daysInMonth(viewY, viewM);
-  const cells: Array<{ y: number; m: number; d: number; inMonth: boolean } | null> = [];
+  const cells: Array<{ y: number; m: number; d: number } | null> = [];
   for (let i = 0; i < firstDow; i++) cells.push(null);
-  for (let d = 1; d <= dim; d++) cells.push({ y: viewY, m: viewM, d, inMonth: true });
+  for (let d = 1; d <= dim; d++) cells.push({ y: viewY, m: viewM, d });
   while (cells.length % 7 !== 0) cells.push(null);
 
   const isSame = (
@@ -283,11 +448,7 @@ export function DateFilterControl({
   const monthLabel = `${MONTH_ORDER[viewM - 1] ?? ""} ${viewY}`;
 
   const body = (
-    <div
-      className="dr-panel"
-      onClick={(e) => e.stopPropagation()}
-      onMouseDown={(e) => e.stopPropagation()}
-    >
+    <div className="dr-panel">
       <div className="dr-field">
         <label className="dr-label">From</label>
         <input
@@ -398,7 +559,11 @@ export function DateFilterControl({
           type="button"
           className="dr-btn"
           onClick={() => {
-            const t = { y: now.getFullYear(), m: now.getMonth() + 1, d: now.getDate() };
+            const t = {
+              y: now.getFullYear(),
+              m: now.getMonth() + 1,
+              d: now.getDate(),
+            };
             setTo(t);
             setToText(fmtInput(t.y, t.m, t.d));
             setViewY(t.y);
@@ -411,6 +576,17 @@ export function DateFilterControl({
         </button>
       </div>
     </div>
+  );
+
+  const menu = (
+    <>
+      <style dangerouslySetInnerHTML={{ __html: EMBEDDED_CSS }} />
+      <div className="dr-summary-head">
+        <span className="dr-summary-title">Date Range</span>
+        <span className="dr-summary-value">{summary}</span>
+      </div>
+      {body}
+    </>
   );
 
   if (variant === "panel") {
@@ -427,7 +603,11 @@ export function DateFilterControl({
           {isActive ? <span className="header-filter-dot" /> : null}
           <calcite-icon icon={open ? "chevron-up" : "chevron-down"} scale="s" />
         </button>
-        {open ? <div className="dr-menu">{body}</div> : null}
+        {open ? (
+          <div className="header-filter-dd-menu dr-root-menu" style={{ position: "relative", zIndex: 40 }}>
+            {menu}
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -455,12 +635,14 @@ export function DateFilterControl({
         <calcite-icon icon={open ? "chevron-up" : "chevron-down"} scale="s" />
       </button>
       {open ? (
-        <div className="header-filter-dd-menu dr-menu" role="dialog" aria-label="Date Range">
-          <div className="dr-summary-head">
-            <div className="dr-summary-title">Date Range</div>
-            <div className="dr-summary-value">{summary}</div>
-          </div>
-          {body}
+        <div
+          className="header-filter-dd-menu dr-root-menu"
+          role="dialog"
+          aria-label="Date Range"
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          {menu}
         </div>
       ) : null}
     </div>
