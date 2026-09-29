@@ -16,6 +16,7 @@ import {
   type AdminLevel,
   type AdminLevelId,
   type CrimeFilters,
+  sortMonths,
 } from "@/config/layers";
 import { toFieldInfoFromEsri, type FieldInfo } from "@/lib/gis/fields";
 import type { EsriFeature, EsriLayer } from "@/lib/gis/map-controller";
@@ -713,4 +714,81 @@ export async function unitsForLevelSelection(options: {
     }
   }
   return Array.from(units);
+}
+
+export type CrimeTrendPoint = {
+  /** year number as string, or month name */
+  period: string;
+  /** field id → summed value */
+  values: Record<string, number>;
+};
+
+/**
+ * Build yearly and monthly trend series for selected crime fields.
+ * - yearly: sum across months for each year (respects unit/month filters)
+ * - monthly: sum across years for each month (respects unit/year filters)
+ *   → "aggregated all year" when year filter is empty
+ */
+export async function queryCrimeTrends(options: {
+  map: MapLike;
+  fieldNames: string[];
+  crimeFilters?: Partial<CrimeFilters> | null;
+  units?: string[] | null;
+}): Promise<{ yearly: CrimeTrendPoint[]; monthly: CrimeTrendPoint[] }> {
+  const table = findCrimeTable(options.map);
+  if (!table || !options.fieldNames.length) {
+    return { yearly: [], monthly: [] };
+  }
+  const { rows } = await loadTableRows(options.map, table);
+  const unitSet =
+    options.units?.length
+      ? new Set(options.units.map((u) => u.trim().toLowerCase()).filter(Boolean))
+      : null;
+
+  // Yearly: ignore month filter so full-year series is visible when only year is unset;
+  // still apply unit filter. When a specific year is selected, yearly chart still shows all years
+  // but monthly is scoped to that year via rowMatchesCrimeFilters.
+  const byYear = new Map<string, Record<string, number>>();
+  const byMonth = new Map<string, Record<string, number>>();
+
+  for (const row of rows) {
+    if (!rowMatchesCrimeFilters(row, options.crimeFilters, unitSet)) continue;
+
+    const y = String(attrGet(row, "year") ?? "").trim();
+    const m = String(attrGet(row, "month") ?? "").trim();
+
+    if (y) {
+      let bag = byYear.get(y);
+      if (!bag) {
+        bag = Object.fromEntries(options.fieldNames.map((f) => [f, 0]));
+        byYear.set(y, bag);
+      }
+      for (const name of options.fieldNames) {
+        const n = Number(attrGet(row, name));
+        if (Number.isFinite(n)) bag[name] = (bag[name] ?? 0) + n;
+      }
+    }
+    if (m) {
+      let bag = byMonth.get(m);
+      if (!bag) {
+        bag = Object.fromEntries(options.fieldNames.map((f) => [f, 0]));
+        byMonth.set(m, bag);
+      }
+      for (const name of options.fieldNames) {
+        const n = Number(attrGet(row, name));
+        if (Number.isFinite(n)) bag[name] = (bag[name] ?? 0) + n;
+      }
+    }
+  }
+
+  const yearly: CrimeTrendPoint[] = [...byYear.entries()]
+    .sort((a, b) => Number(a[0]) - Number(b[0]) || a[0].localeCompare(b[0]))
+    .map(([period, values]) => ({ period, values }));
+
+  const monthly: CrimeTrendPoint[] = sortMonths([...byMonth.keys()]).map((period) => ({
+    period,
+    values: byMonth.get(period) ?? {},
+  }));
+
+  return { yearly, monthly };
 }
