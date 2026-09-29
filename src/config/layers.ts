@@ -11,10 +11,12 @@
  *
  * Indicator attributes live on hosted tables (not the geometry layers).
  * Join geometry layers to tables with `tableTitle` + `tableJoinFields`.
- * Crime_Data is joined by Unit (aggregated by year/month filters when set).
+ * Crime_Data is joined by Unit (aggregated by year/month / dateFilter when set).
  *
  * Web map table titles use the .csv suffix (Division.csv, Crime_Data.csv, …).
  */
+
+import { emptyDateFilter, type DateFilterState } from "@/lib/gis/date-filter";
 
 export const LAYER_GROUPS = [
   {
@@ -197,8 +199,12 @@ export type LocationFilters = Record<AdminLevelId, string | null>;
 /** Crime_Data temporal / unit filters (independent of admin geography). */
 export type CrimeFilters = {
   unit: string | null;
+  /** Legacy exact year — still used when dateFilter.mode === "exact" */
   year: string | null;
+  /** Legacy exact month */
   month: string | null;
+  /** Unified Date filter (ArcGIS Dashboard–style presets + range) */
+  dateFilter: DateFilterState;
 };
 
 export function emptyFilters(): LocationFilters {
@@ -206,7 +212,7 @@ export function emptyFilters(): LocationFilters {
 }
 
 export function emptyCrimeFilters(): CrimeFilters {
-  return { unit: null, year: null, month: null };
+  return { unit: null, year: null, month: null, dateFilter: emptyDateFilter() };
 }
 
 export function deepestFilter(filters: LocationFilters): AdminLevel | null {
