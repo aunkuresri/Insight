@@ -982,6 +982,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             rows,
             keyField,
             valueFields,
+            sizeField: sizeName,
           });
         } else {
           const layerFieldInfos = map.schemaOf(layer);
