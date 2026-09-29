@@ -150,16 +150,19 @@ const EMBEDDED_CSS = `
   width: 300px;
   max-width: 94vw;
   padding: 0 !important;
-  background: #ffffff;
+  background: #ffffff !important;
+  opacity: 1 !important;
   box-sizing: border-box;
   overflow: visible !important;
-  /* Right-align under the Date chip */
   left: auto !important;
   right: 0 !important;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.18), 0 0 0 1px rgba(0,0,0,0.08);
+  isolation: isolate;
 }
 .dr-summary-head {
   padding: 10px 12px 8px;
   border-bottom: 1px solid rgba(0,0,0,0.08);
+  background: #ffffff !important;
 }
 .dr-summary-title {
   display: block;
@@ -180,6 +183,8 @@ const EMBEDDED_CSS = `
   flex-direction: column;
   gap: 10px;
   box-sizing: border-box;
+  background: #ffffff !important;
+  opacity: 1 !important;
 }
 .dr-field {
   display: flex;
@@ -671,6 +676,9 @@ export function DateFilterControl({
             left: "auto",
             right: 0,
             zIndex: 50,
+            background: "#ffffff",
+            opacity: 1,
+            boxShadow: "0 4px 16px rgba(0,0,0,0.18), 0 0 0 1px rgba(0,0,0,0.08)",
           }}
           onClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
