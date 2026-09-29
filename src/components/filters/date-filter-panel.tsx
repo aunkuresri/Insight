@@ -146,11 +146,16 @@ function boundsToFilter(
 /** Embedded styles — do not depend on a separate CSS file. */
 const EMBEDDED_CSS = `
 .dr-root-menu {
-  min-width: 280px;
-  max-width: min(320px, 94vw);
+  min-width: 300px !important;
+  width: 300px;
+  max-width: 94vw;
   padding: 0 !important;
   background: #ffffff;
   box-sizing: border-box;
+  overflow: visible !important;
+  /* Right-align under the Date chip */
+  left: auto !important;
+  right: 0 !important;
 }
 .dr-summary-head {
   padding: 10px 12px 8px;
@@ -305,6 +310,18 @@ const EMBEDDED_CSS = `
 .dr-btn:hover {
   background: #f5f8fb;
   border-color: #0079c1;
+}
+
+.date-filter-dd {
+  position: relative !important;
+}
+.date-filter-dd .header-filter-dd-menu.dr-root-menu,
+.date-filter-dd .dr-root-menu {
+  position: absolute !important;
+  top: calc(100% + 4px) !important;
+  left: auto !important;
+  right: 0 !important;
+  z-index: 50 !important;
 }
 `;
 
@@ -604,7 +621,16 @@ export function DateFilterControl({
           <calcite-icon icon={open ? "chevron-up" : "chevron-down"} scale="s" />
         </button>
         {open ? (
-          <div className="header-filter-dd-menu dr-root-menu" style={{ position: "relative", zIndex: 40 }}>
+          <div
+            className="header-filter-dd-menu dr-root-menu"
+            style={{
+              position: "absolute",
+              top: "calc(100% + 4px)",
+              left: "auto",
+              right: 0,
+              zIndex: 50,
+            }}
+          >
             {menu}
           </div>
         ) : null}
@@ -639,6 +665,13 @@ export function DateFilterControl({
           className="header-filter-dd-menu dr-root-menu"
           role="dialog"
           aria-label="Date Range"
+          style={{
+            position: "absolute",
+            top: "calc(100% + 4px)",
+            left: "auto",
+            right: 0,
+            zIndex: 50,
+          }}
           onClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
         >
