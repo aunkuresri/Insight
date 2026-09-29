@@ -693,3 +693,10 @@ export async function unitsForLevelSelection(options: {
   }
   return Array.from(units);
 }
+// Re-export cascade/trend helpers required by app-store (defined in crime-helpers).
+export {
+  adminNamesForCrimeUnit,
+  codesForCrimeUnitName,
+  queryCrimeTrends,
+  type CrimeTrendPoint,
+} from "@/lib/gis/crime-helpers";
