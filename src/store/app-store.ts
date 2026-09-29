@@ -9,7 +9,13 @@ import {
   type LayerGroupId,
   type LocationFilters,
 } from "@/config/layers";
-import { resolveField, resolveFieldName, resolveFieldRaw, resolveFieldNameRaw, type FieldInfo } from "@/lib/gis/fields";
+import {
+  resolveField,
+  resolveFieldName,
+  resolveFieldRaw,
+  resolveFieldNameRaw,
+  type FieldInfo,
+} from "@/lib/gis/fields";
 import { getMapController } from "@/lib/gis/map-controller";
 import { uniqueSorted } from "@/lib/utils";
 import { buildBoundaryRenderer, buildChartRenderer, describeMethod, type AppliedLegend } from "@/lib/symbology/renderers";
@@ -20,13 +26,14 @@ export type RankingRow = {
   columns: Record<string, number>;
 };
 
-/** Case-insensitive attribute lookup (ArcGIS may return different field casing). */
+
+/** Case-insensitive attribute read (service may change field casing). */
 function attrValue(attrs: Record<string, unknown> | null | undefined, field: string): unknown {
   if (!attrs || !field) return undefined;
-  if (field in attrs) return attrs[field];
+  if (Object.prototype.hasOwnProperty.call(attrs, field)) return attrs[field];
   const lower = field.toLowerCase();
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k.toLowerCase() === lower) return v;
+  for (const key of Object.keys(attrs)) {
+    if (key.toLowerCase() === lower) return attrs[key];
   }
   return undefined;
 }
@@ -35,7 +42,6 @@ function attrNumber(attrs: Record<string, unknown> | null | undefined, field: st
   const n = Number(attrValue(attrs, field));
   return Number.isFinite(n) ? n : 0;
 }
-
 
 export type KpiValue = {
   id: string;
@@ -297,7 +303,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const schema = map.schemaOf(layer);
       const where = layer.definitionExpression || "1=1";
       const nameField = resolveFieldNameRaw(schema, level.nameField) ?? level.nameField;
-      // KPIs / composition stay map-linked (selection or current extent).
+      // KPIs stay map-linked (selection or extent). Ranking uses filters only (see below).
       const geometry = state.selectionGeometry ?? map.currentExtent();
       const count = await map.queryCount(layer, where, geometry);
       const group = INDICATOR_GROUPS.find((g) => g.id === state.analyticsGroup);
@@ -382,13 +388,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       const columnIds = state.rankingColumns.length
         ? state.rankingColumns
         : defaultRankingColumns(state.analyticsGroup);
-      // Analytics ranking always uses raw indicator fields (not *_S100 scale fields).
+      // Ranking uses raw fields (not *_S100 scale attributes).
       const resolvedColumns = columnIds
         .map((id) => {
           const info = resolveFieldRaw(schema, id);
           return info ? { id, name: info.name, label: labelForField(id) } : null;
         })
-        .filter(Boolean) as Array<{ id: string; name: string; label: string }>;
+        .filter((c): c is { id: string; name: string; label: string } => c != null);
       let ranking: RankingRow[] = [];
       const primary = resolvedColumns[0];
       if (primary) {
@@ -397,22 +403,18 @@ export const useAppStore = create<AppState>((set, get) => ({
         const outFields = Array.from(
           new Set([rankingNameField, ...resolvedColumns.map((c) => c.name)]),
         );
-        // Ranking follows location filters only — not the map viewport.
-        // Map extent was clipping results so tops looked wrong when zoomed in.
-        // Selection geometry still scopes ranking when a feature is selected.
-        const rankingGeometry = state.selectionGeometry ?? null;
         const rankingLimit = getAppConfig().rankingRows;
-        // Fetch extra rows so multipart features can be aggregated before top-N.
+        // Do not clip ranking to map extent — only selection scopes it.
+        const rankingGeometry = state.selectionGeometry;
         const features = await map.queryAttributes(layer, {
           where,
           outFields,
           orderByFields: [`${primary.name} DESC`],
           num: Math.min(50_000, Math.max(rankingLimit * 20, rankingLimit)),
           returnGeometry: false,
-          geometry: rankingGeometry ?? undefined,
+          ...(rankingGeometry ? { geometry: rankingGeometry } : {}),
         });
 
-        // Aggregate by admin name (sum) — multipart / duplicate records otherwise skew ranks.
         const byName = new Map<string, RankingRow>();
         for (const feature of features) {
           const attrs = (feature.attributes ?? {}) as Record<string, unknown>;
@@ -426,7 +428,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             byName.set(name, {
               name,
               value: columns[primary.id] ?? 0,
-              columns,
+              columns: { ...columns },
             });
             continue;
           }
@@ -437,7 +439,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
 
         ranking = Array.from(byName.values())
-          .sort((a, b) => (b.value ?? 0) - (a.value ?? 0))
+          .sort((a, b) => b.value - a.value)
           .slice(0, rankingLimit);
       }
       if (requestId !== analyticsRequestId) return;
@@ -548,98 +550,69 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const layers = map.layersFor(symLayerGroup, symAdminLevel);
       if (!layers.length) throw new Error("No matching web map layers were found for that group / level.");
-
-      // Run all admin levels in parallel (was sequential → Union waited behind Division/District/Upazila).
-      const results = await Promise.all(
-        layers.map(async (layer) => {
-          const schema: FieldInfo[] = map.schemaOf(layer);
-          const resolved = symFields
-            .map((id) => {
-              const info = resolveField(schema, id);
-              return info ? { id, name: info.name, label: labelForField(id) } : null;
-            })
-            .filter(Boolean) as Array<{ id: string; name: string; label: string }>;
-          if (!resolved.length) {
-            throw new Error(`None of the selected fields exist on "${layer.title}".`);
-          }
-          const aliases = Object.fromEntries(resolved.map((f) => [f.name, f.label]));
-          const names = resolved.map((f) => f.name);
-          const sizeResolved = symSizeField ? resolveField(schema, symSizeField) : null;
-
+      let lastLegend: AppliedLegend | null = null;
+      for (const layer of layers) {
+        const schema: FieldInfo[] = map.schemaOf(layer);
+        const resolved = symFields
+          .map((id) => {
+            const info = resolveField(schema, id);
+            return info ? { id, name: info.name, label: labelForField(id) } : null;
+          })
+          .filter(Boolean) as Array<{ id: string; name: string; label: string }>;
+        if (!resolved.length) throw new Error(`None of the selected fields exist on "${layer.title}".`);
+        const aliases = Object.fromEntries(resolved.map((f) => [f.name, f.label]));
+        const names = resolved.map((f) => f.name);
+        const sizeResolved = symSizeField ? resolveField(schema, symSizeField) : null;
+        const queryFields = sizeResolved ? [...new Set([...names, sizeResolved.name])] : names;
+        const features = await map.queryAttributes(layer, {
+          outFields: queryFields,
+          returnGeometry: false,
+        });
+        const rows = features.map((f) => f.attributes);
+        const built =
+          symLayerGroup === "chart"
+            ? buildChartRenderer({
+                rows,
+                fields: names,
+                aliases,
+                requestedScheme: symScheme,
+                sizeField: sizeResolved?.name,
+                sizeLabel: sizeResolved ? labelForField(symSizeField) : null,
+              })
+            : buildBoundaryRenderer({
+                rows,
+                fields: names,
+                aliases,
+                requestedScheme: symScheme,
+              });
+        if (symLayerGroup === "chart") {
+          // Multipart admin polygons: build point layer at extent centers (one pie per unit).
+          // Avoids slow per-part center work when the pie renderer runs on full polygons.
           const levelMatch =
             ADMIN_LEVELS.find(
               (l) => (layer.title || "").trim().toLowerCase() === l.layerTitles.chart.toLowerCase(),
             ) ??
-            ADMIN_LEVELS.find(
-              (l) => (layer.title || "").trim().toLowerCase() === l.layerTitles.boundary.toLowerCase(),
-            ) ??
             ADMIN_LEVELS.find((l) => (layer.title || "").toLowerCase().includes(l.id));
-
           const keyField =
             levelMatch?.nameField ??
             schema.find((s) => /adm[1-4]_en/i.test(s.name))?.name ??
             names[0] ??
             "name";
 
-          // Must request name/code fields or join has nothing to match on.
-          const nameFields = [
+          await map.applyJoinedChartRenderer({
+            layer,
+            rendererJson: built.renderer,
+            rows,
             keyField,
-            "adm1_en",
-            "adm2_en",
-            "adm3_en",
-            "adm4_en",
-            levelMatch?.codeField,
-          ].filter(Boolean) as string[];
-          const queryFields = [
-            ...new Set([
-              ...names,
-              ...(sizeResolved ? [sizeResolved.name] : []),
-              ...nameFields,
-            ]),
-          ];
-
-          const features = await map.queryAttributes(layer, {
-            outFields: queryFields,
-            returnGeometry: false,
-            num: 50_000,
+            valueFields: sizeResolved ? [...new Set([...names, sizeResolved.name])] : names,
           });
-          const rows = features.map((f) => f.attributes ?? {});
+        } else {
+          map.applyRenderer(layer, built.renderer);
+          layer.visible = true;
+        }
 
-          const built =
-            symLayerGroup === "chart"
-              ? buildChartRenderer({
-                  rows,
-                  fields: names,
-                  aliases,
-                  requestedScheme: symScheme,
-                  sizeField: sizeResolved?.name,
-                  sizeLabel: sizeResolved ? labelForField(symSizeField) : null,
-                })
-              : buildBoundaryRenderer({
-                  rows,
-                  fields: names,
-                  aliases,
-                  requestedScheme: symScheme,
-                });
-
-          if (symLayerGroup === "chart") {
-            await map.applyJoinedChartRenderer({
-              layer,
-              rendererJson: built.renderer,
-              rows,
-              keyField,
-              valueFields: sizeResolved ? [...new Set([...names, sizeResolved.name])] : names,
-            });
-          } else {
-            map.applyRenderer(layer, built.renderer);
-            layer.visible = true;
-          }
-
-          return built.legend as AppliedLegend | null;
-        }),
-      );
-
-      const lastLegend = results.filter(Boolean).pop() ?? null;
+        lastLegend = built.legend;
+      }
       set({
         applied: { ...get().applied, [symLayerGroup]: lastLegend },
         symApplying: false,
