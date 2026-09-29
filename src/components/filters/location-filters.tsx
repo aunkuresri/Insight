@@ -1,18 +1,23 @@
+/**
+ * Location filters with unified Date filter (replaces Year + Month dropdowns).
+ * Drop in as src/components/filters/location-filters.tsx
+ *
+ * Requires:
+ *  - setDateFilter on app-store
+ *  - crimeFilters.dateFilter (DateFilterState)
+ *  - DateFilterControl + date-filter.css
+ */
 import { useEffect, useRef, useState } from "react";
 import { ADMIN_LEVELS, type AdminLevelId } from "@/config/layers";
 import { useAppStore } from "@/store/app-store";
+import { DateFilterControl } from "@/components/filters/date-filter-panel";
+import { emptyDateFilter } from "@/lib/gis/date-filter";
 
 type LocationFiltersProps = {
-  /** header = landscape dropdowns in top bar; panel = classic vertical stack */
   variant?: "header" | "panel";
 };
 
-type CrimeFilterKey = "unit" | "year" | "month";
-
-const YEAR_MONTH_META: Array<{ id: "year" | "month"; label: string; allLabel: string }> = [
-  { id: "year", label: "Year", allLabel: "All years" },
-  { id: "month", label: "Month", allLabel: "All months" },
-];
+type CrimeFilterKey = "unit";
 
 export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
   const filters = useAppStore((s) => s.filters);
@@ -21,10 +26,13 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
   const crimeFilterOptions = useAppStore((s) => s.crimeFilterOptions);
   const setFilter = useAppStore((s) => s.setFilter);
   const setCrimeFilter = useAppStore((s) => s.setCrimeFilter);
+  const setDateFilter = useAppStore((s) => s.setDateFilter);
   const clearFilters = useAppStore((s) => s.clearFilters);
   const mapReady = useAppStore((s) => s.mapReady);
   const [openId, setOpenId] = useState<AdminLevelId | CrimeFilterKey | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+
+  const dateFilter = crimeFilters.dateFilter ?? emptyDateFilter();
 
   useEffect(() => {
     if (!openId) return;
@@ -46,7 +54,10 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
   }, [openId]);
 
   const hasLocationFilter = Object.values(filters).some(Boolean);
-  const hasCrimeFilter = Boolean(crimeFilters.unit || crimeFilters.year || crimeFilters.month);
+  const hasDate =
+    Boolean(dateFilter && dateFilter.mode && dateFilter.mode !== "all") ||
+    Boolean(crimeFilters.year || crimeFilters.month);
+  const hasCrimeFilter = Boolean(crimeFilters.unit || hasDate);
   const hasFilter = hasLocationFilter || hasCrimeFilter;
 
   const selectValue = (levelId: AdminLevelId, name: string | null) => {
@@ -59,13 +70,6 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
     setOpenId(null);
   };
 
-  const crimeList = (key: CrimeFilterKey): string[] => {
-    if (key === "unit") return crimeFilterOptions.units ?? [];
-    if (key === "year") return crimeFilterOptions.years ?? [];
-    return crimeFilterOptions.months ?? [];
-  };
-
-  /** Cascade: Division → Unit → District → Upazila → Union */
   const divisionReady = mapReady;
   const unitReady = mapReady && Boolean(filters.division);
   const districtReady = mapReady && Boolean(crimeFilters.unit);
@@ -154,18 +158,14 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
     );
   };
 
-  const renderCrimeDd = (
-    meta: { id: CrimeFilterKey; label: string; allLabel: string },
-    enabled: boolean,
-    needLabel: string,
-  ) => {
-    const value = crimeFilters[meta.id] ?? "";
-    const list = crimeList(meta.id);
-    const isOpen = openId === meta.id;
+  const renderUnitDd = () => {
+    const value = crimeFilters.unit ?? "";
+    const list = crimeFilterOptions.units ?? [];
+    const isOpen = openId === "unit";
     const isActive = Boolean(value);
+    const enabled = unitReady;
     return (
       <div
-        key={meta.id}
         className={`header-filter-dd${isOpen ? " is-open" : ""}${isActive ? " is-active" : ""}`}
       >
         <button
@@ -174,14 +174,14 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
           disabled={!enabled}
           aria-expanded={isOpen}
           aria-haspopup="listbox"
-          title={isActive ? value : meta.label}
+          title={isActive ? value : "Unit"}
           onClick={(e) => {
             e.stopPropagation();
             if (!enabled) return;
-            setOpenId((cur) => (cur === meta.id ? null : meta.id));
+            setOpenId((cur) => (cur === "unit" ? null : "unit"));
           }}
         >
-          <span className="header-filter-dd-label">{meta.label}</span>
+          <span className="header-filter-dd-label">Unit</span>
           {isActive ? (
             <span className="header-filter-dot" aria-label={`Selected: ${value}`} />
           ) : null}
@@ -191,7 +191,7 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
           <ul
             className="header-filter-dd-menu"
             role="listbox"
-            aria-label={meta.label}
+            aria-label="Unit"
             onClick={(e) => e.stopPropagation()}
             onMouseDown={(e) => e.stopPropagation()}
           >
@@ -202,10 +202,10 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={(e) => {
                   e.stopPropagation();
-                  selectCrime(meta.id, null);
+                  selectCrime("unit", null);
                 }}
               >
-                {enabled ? meta.allLabel : needLabel}
+                {enabled ? "All units" : "Select Division first"}
               </button>
             </li>
             {list.map((name) => (
@@ -216,7 +216,7 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={(e) => {
                     e.stopPropagation();
-                    selectCrime(meta.id, name);
+                    selectCrime("unit", name);
                   }}
                 >
                   {name}
@@ -234,21 +234,28 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
   const upazila = ADMIN_LEVELS.find((l) => l.id === "upazila")!;
   const union = ADMIN_LEVELS.find((l) => l.id === "union")!;
 
+  const dateControl = (
+    <DateFilterControl
+      value={dateFilter}
+      years={crimeFilterOptions.years ?? []}
+      months={crimeFilterOptions.months ?? []}
+      enabled={mapReady}
+      onChange={(next) => {
+        void setDateFilter(next);
+      }}
+      variant={variant === "header" ? "header" : "panel"}
+    />
+  );
+
   if (variant === "header") {
     return (
       <div className="header-filters" role="group" aria-label="Location filters" ref={rootRef}>
         {renderAdminDd(division, divisionReady, "All divisions")}
-        {renderCrimeDd(
-          { id: "unit", label: "Unit", allLabel: "All units" },
-          unitReady,
-          "Select Division first",
-        )}
+        {renderUnitDd()}
         {renderAdminDd(district, districtReady, "Select Unit first")}
         {renderAdminDd(upazila, upazilaReady, "Select District first")}
         {renderAdminDd(union, unionReady, "Select Upazila first")}
-        {YEAR_MONTH_META.map((meta) =>
-          renderCrimeDd(meta, mapReady, meta.allLabel),
-        )}
+        {dateControl}
         {hasFilter ? (
           <button
             type="button"
@@ -355,25 +362,9 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
           ))}
         </select>
       </label>
-      {YEAR_MONTH_META.map((meta) => (
-        <label key={meta.id} className="field">
-          <span className="field-label-bold">{meta.label}</span>
-          <select
-            value={crimeFilters[meta.id] ?? ""}
-            disabled={!mapReady}
-            onChange={(event) => {
-              void setCrimeFilter(meta.id, event.target.value || null);
-            }}
-          >
-            <option value="">{meta.allLabel}</option>
-            {(crimeList(meta.id) ?? []).map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </label>
-      ))}
+
+      {dateControl}
+
       {hasFilter ? (
         <div className="clear-row">
           <button
