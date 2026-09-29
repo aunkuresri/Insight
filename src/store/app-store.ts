@@ -12,20 +12,24 @@ import {
   type LayerGroupId,
   type LocationFilters,
 } from "@/config/layers";
+import type { DateFilterState } from "@/lib/gis/date-filter";
+import { emptyDateFilter } from "@/lib/gis/date-filter";
 import { resolveField, resolveFieldName, type FieldInfo } from "@/lib/gis/fields";
 import { getMapController } from "@/lib/gis/map-controller";
 import {
-  adminNamesForCrimeUnit,
-  loadCascadedUnitOptions,
   loadCrimeFilterOptions,
   queryCrimeAggregates,
-  queryCrimeTrends,
   queryJoinedAttributes,
   queryJoinedCrimeAttributes,
   schemaForLevel,
   sumJoinedFields,
-  type CrimeTrendPoint,
 } from "@/lib/gis/table-join";
+import {
+  adminNamesForCrimeUnit,
+  loadCascadedUnitOptions,
+  queryCrimeTrends,
+  type CrimeTrendPoint,
+} from "@/lib/gis/crime-helpers";
 import { uniqueSorted } from "@/lib/utils";
 import {
   fieldsMissingOnLayer,
@@ -170,6 +174,7 @@ type AppState = {
   setManualLevel: (level: AdminLevelId) => void;
   setFilter: (level: AdminLevelId, value: string | null) => Promise<void>;
   setCrimeFilter: (key: CrimeFilterKey, value: string | null) => Promise<void>;
+  setDateFilter: (next: DateFilterState) => Promise<void>;
   clearFilters: () => Promise<void>;
   refreshFilterOptions: () => Promise<void>;
   refreshAnalytics: () => Promise<void>;
@@ -295,6 +300,22 @@ export const useAppStore = create<AppState>((set, get) => ({
     const map = getMapController();
     if (map) await map.applyFilters(filters, crimeFilters.unit);
     set({ crimeFilters, filters, selectionName: null, selectionGeometry: null, selectionInfo: null });
+    await get().refreshFilterOptions();
+    await get().refreshAnalytics();
+  },
+
+  setDateFilter: async (next) => {
+    const crimeFilters = {
+      ...get().crimeFilters,
+      dateFilter: next ?? emptyDateFilter(),
+      // Mirror exact mode into legacy year/month for older matchers
+      year: next?.mode === "exact" ? next.year : null,
+      month: next?.mode === "exact" ? next.month : null,
+    };
+    const filters = get().filters;
+    const map = getMapController();
+    if (map) await map.applyFilters(filters, crimeFilters.unit);
+    set({ crimeFilters, selectionName: null, selectionGeometry: null, selectionInfo: null });
     await get().refreshFilterOptions();
     await get().refreshAnalytics();
   },
