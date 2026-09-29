@@ -168,7 +168,7 @@ function CrimeTrendCard({
       </header>
       {hasData ? (
         <div className="chart-body trend-body">
-          <ResponsiveContainer width="100%" height={200}>
+          <ResponsiveContainer width="100%" height={220}>
             <LineChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
               <CartesianGrid stroke="var(--color-border)" strokeDasharray="3 3" />
               <XAxis
