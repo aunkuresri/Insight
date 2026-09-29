@@ -85,6 +85,11 @@ function resolveFieldCore(schema: FieldInfo[], canonical: string): FieldInfo | n
   return null;
 }
 
+/** Resolve against schema without Scale (*_S100) preference — use for analytics/ranking. */
+export function resolveFieldRaw(schema: FieldInfo[], canonical: string): FieldInfo | null {
+  return resolveFieldCore(schema, canonical);
+}
+
 export function resolveField(schema: FieldInfo[], canonical: string): FieldInfo | null {
   if (!canonical) return null;
 
@@ -100,6 +105,10 @@ export function resolveField(schema: FieldInfo[], canonical: string): FieldInfo 
 
 export function resolveFieldName(schema: FieldInfo[], canonical: string): string | null {
   return resolveField(schema, canonical)?.name ?? null;
+}
+
+export function resolveFieldNameRaw(schema: FieldInfo[], canonical: string): string | null {
+  return resolveFieldRaw(schema, canonical)?.name ?? null;
 }
 
 export function fieldExists(schema: FieldInfo[], canonical: string): boolean {
