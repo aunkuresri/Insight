@@ -105,10 +105,11 @@ export function DateFilterControl({
         <div className="date-filter-section-title">Preset</div>
         <ul className="date-filter-preset-list" role="listbox" aria-label="Date preset">
           {DATE_FILTER_PRESETS.map((p) => (
-            <li key={p.mode}>
+            <li key={p.mode} className="date-filter-preset-item">
               <button
                 type="button"
                 className={`date-filter-preset${value.mode === p.mode ? " is-active" : ""}`}
+                title={p.description}
                 onClick={() => applyPreset(p.mode, p.defaultN)}
               >
                 <span className="date-filter-preset-label">{p.label}</span>
