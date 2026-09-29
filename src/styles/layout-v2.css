@@ -293,6 +293,30 @@
   align-items: stretch;
 }
 
+.analytics-modal-left .chart-row-trends {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+  align-items: stretch;
+}
+
+.analytics-modal-left .chart-card-wide {
+  grid-column: 1 / -1;
+}
+
+.analytics-modal-left .chart-body.trend-body {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+.analytics-modal-left .chart-body.trend-body > .recharts-responsive-container {
+  flex: none;
+  width: 100% !important;
+  max-width: none;
+  min-width: 0;
+}
+
 .analytics-modal-left .chart-card {
   min-width: 0;
   width: 100%;
