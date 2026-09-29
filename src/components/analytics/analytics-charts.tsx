@@ -36,9 +36,26 @@ const TREND_COLORS = [
   "var(--chart-3)",
   "var(--chart-4)",
   "var(--chart-5)",
+  "var(--chart-6)",
+  "#0ea5e9",
+  "#a855f7",
+  "#f97316",
+  "#14b8a6",
 ];
 
-const TREND_FIELD_IDS = ["murder", "robbery", "dacoity", "theft"] as const;
+/** Individual crime types only — exclude total_cases / recovery totals. */
+const TREND_FIELD_IDS = [
+  "murder",
+  "robbery",
+  "dacoity",
+  "theft",
+  "burglary",
+  "woman_child_repression",
+  "kidnapping",
+  "police_assault",
+  "riot",
+  "speedy_trial",
+] as const;
 
 const tooltipStyle = {
   background: "var(--color-elevated)",
@@ -168,7 +185,7 @@ function CrimeTrendCard({
       </header>
       {hasData ? (
         <div className="chart-body trend-body">
-          <ResponsiveContainer width="100%" height={220}>
+          <ResponsiveContainer width="100%" height={260}>
             <LineChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
               <CartesianGrid stroke="var(--color-border)" strokeDasharray="3 3" />
               <XAxis
@@ -311,7 +328,7 @@ export function AnalyticsCharts() {
           </h3>
           <p>
             {isCrimes
-              ? "Ranking respects Unit, Year, and Month filters above."
+              ? "Ranking respects Division, Unit, Year, and Month filters above."
               : "From the current ranking table"}
           </p>
         </header>
