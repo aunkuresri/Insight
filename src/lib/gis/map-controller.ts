@@ -484,8 +484,16 @@ export class MapController {
   allDataLayers(): EsriLayer[] {
     if (!this.webmap) return [];
     const byId = new Map<string, EsriLayer>();
+    const accept = (layer: EsriLayer) => {
+      const t = String(layer.type || "").toLowerCase();
+      // feature / table / csv / subtype-group tables used as hosted tables
+      if (t === "feature" || t === "table" || t === "csv" || t === "subtype-group") return true;
+      // any layer that can be queried (covers enterprise table variants)
+      if (typeof layer.queryFeatures === "function") return true;
+      return false;
+    };
     for (const layer of this.webmap.allLayers.toArray()) {
-      if (layer.type === "feature" || layer.type === "table") {
+      if (accept(layer)) {
         byId.set(layer.id || layer.title || String(byId.size), layer);
       }
     }
@@ -988,6 +996,15 @@ export class MapController {
     if (options.geometry) {
       query.geometry = options.geometry;
       query.spatialRelationship = "intersects";
+    }
+    // Ensure layer/table metadata + capability is ready (hosted tables / CSV)
+    try {
+      const loadable = layer as EsriLayer & { load?: () => Promise<unknown>; loaded?: boolean };
+      if (typeof loadable.load === "function" && loadable.loaded === false) {
+        await loadable.load();
+      }
+    } catch {
+      /* load optional */
     }
     const result = await layer.queryFeatures(query);
     return result.features ?? [];

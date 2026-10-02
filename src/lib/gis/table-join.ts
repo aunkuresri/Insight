@@ -125,11 +125,23 @@ function matchTableLayer(map: MapLike, title: string): EsriLayer | null {
   const alt = wanted.endsWith(".csv") ? wanted.slice(0, -4) : `${wanted}.csv`;
   const altHit = map.findLayer(alt);
   if (altHit) return altHit;
-  for (const layer of map.featureLayers()) {
+  // Prefer map.findLayer (includes hosted tables via allDataLayers)
+  const layers =
+    typeof (map as { allDataLayers?: () => EsriLayer[] }).allDataLayers === "function"
+      ? (map as { allDataLayers: () => EsriLayer[] }).allDataLayers()
+      : map.featureLayers();
+  for (const layer of layers) {
     const t = (layer.title || "").trim().toLowerCase();
     if (t === wanted || t === alt) return layer;
     if (t === `${wanted} table` || t === `table ${wanted}`) return layer;
     if (normalizeTableTitle(t) === wantedNorm) return layer;
+  }
+  // Soft: "Crime_Data" / "Crime Data" / "crime data.csv"
+  for (const layer of layers) {
+    const tNorm = normalizeTableTitle(layer.title || "");
+    if (tNorm && (tNorm.includes(wantedNorm) || wantedNorm.includes(tNorm))) {
+      return layer;
+    }
   }
   return null;
 }
@@ -145,7 +157,26 @@ export function findAdminTable(map: MapLike, levelId: AdminLevelId): EsriLayer |
 }
 
 export function findCrimeTable(map: MapLike): EsriLayer | null {
-  return findHostedTable(map, CRIME_TABLE.title);
+  const titles = [
+    CRIME_TABLE.title,
+    "Crime_Data.csv",
+    "Crime_Data",
+    "Crime Data",
+    "crime_data",
+    "CrimeData",
+  ];
+  for (const title of titles) {
+    const hit = findHostedTable(map, title);
+    if (hit) return hit;
+  }
+  // Last resort: any layer/table whose title normalizes to contain "crimedata"
+  const layers =
+    typeof map.allDataLayers === "function" ? map.allDataLayers() : map.featureLayers();
+  for (const layer of layers) {
+    const t = (layer.title || "").toLowerCase().replace(/[\s_\-\.csv]+/g, "");
+    if (t.includes("crimedata") || t === "crime") return layer;
+  }
+  return null;
 }
 
 export async function loadTableRows(
