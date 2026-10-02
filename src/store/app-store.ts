@@ -906,6 +906,20 @@ export const useAppStore = create<AppState>((set, get) => ({
           } catch {
             adminRows = [];
           }
+          // Fallback: ignore definitionExpression / unit if empty (new map: attrs on geometry)
+          if (!adminRows.length) {
+            try {
+              adminRows = await queryJoinedAttributes({
+                map,
+                level: levelMatch,
+                layer,
+                where: "1=1",
+                unitFilter: null,
+              });
+            } catch {
+              adminRows = [];
+            }
+          }
         }
 
         // --- Crime_Data join (crime indicators) ---
@@ -936,14 +950,15 @@ export const useAppStore = create<AppState>((set, get) => ({
             .toLowerCase();
 
         const byKey = new Map<string, Record<string, unknown>>();
+        let anon = 0;
         for (const row of adminRows) {
-          const k = mergeKey(row);
-          if (!k) continue;
+          let k = mergeKey(row);
+          if (!k) k = `__admin_${anon++}`;
           byKey.set(k, { ...row });
         }
         for (const row of crimeRows) {
-          const k = mergeKey(row);
-          if (!k) continue;
+          let k = mergeKey(row);
+          if (!k) k = `__crime_${anon++}`;
           const prev = byKey.get(k);
           if (prev) {
             byKey.set(k, { ...prev, ...row });
@@ -951,11 +966,14 @@ export const useAppStore = create<AppState>((set, get) => ({
             byKey.set(k, { ...row });
           }
         }
-        const rows = Array.from(byKey.values());
+        let rows = Array.from(byKey.values());
+        // Last resort: raw admin or crime rows even without name keys
+        if (!rows.length && adminRows.length) rows = adminRows;
+        if (!rows.length && crimeRows.length) rows = crimeRows;
 
         if (!rows.length) {
           throw new Error(
-            `No joined rows for "${layer.title}". Check filters and that the indicator tables are loaded.`,
+            `No features for "${layer.title}". Clear filters, confirm the layer has attributes, and that indicator fields exist on the geometry layer.`,
           );
         }
 
