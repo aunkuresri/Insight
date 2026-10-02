@@ -1,13 +1,15 @@
 /**
  * Hosted table access + join helpers.
  *
- * Indicator values live on hosted tables (Division / District / Upazila / Union /
- * Crime_Data). Geometry layers provide polygons and admin names; this module
- * loads table rows (cached) and merges them onto layer features by join keys.
+ * Admin indicators (Incident, Demography, Socio-Economic, POI) live on the
+ * geometry layer attribute tables (Division → Union). When no separate admin
+ * hosted table is present, queryJoinedAttributes / schemaForLevel use layer
+ * fields directly.
  *
- * Crime_Data is aggregated by Unit / Custom_Unit_Code. When year/month filters
- * are set, only matching rows are summed; otherwise all periods are aggregated.
- * Join to geometry prefers Custom_Unit_Code (names differ: DMP vs Dhaka City Corp).
+ * Crime_Data remains a hosted table, aggregated by Unit / Custom_Unit_Code.
+ * When year/month / dateFilter are set, only matching rows are summed;
+ * otherwise all periods are aggregated. Join to geometry prefers
+ * Custom_Unit_Code (names differ: DMP vs Dhaka City Corp).
  */
 
 import {
@@ -28,7 +30,7 @@ type TableCacheEntry = {
 };
 
 const tableCache = new Map<string, TableCacheEntry>();
-const CACHE_TTL_MS = 5 * 60 * 1000;
+const CACHE_TTL_MS = 30 * 60 * 1000;
 
 function attrGet(attrs: Record<string, unknown>, field: string): unknown {
   if (field in attrs) return attrs[field];
@@ -507,40 +509,59 @@ export async function queryJoinedCrimeAttributes(options: {
   }
 
   /**
-   * From hosted admin table (Division.csv etc.):
-   *   adminName (normalized) → list of Custom_Unit_Code values
-   * Geometry only has adm*_en; crime is by code — this is the bridge.
+   * adminName (normalized) → Custom_Unit_Code / Unit lists for crime rollup.
+   * Prefer geometry layer attributes (new web map); fall back to hosted admin table.
    */
   const codesByAdminName = new Map<string, string[]>();
   const unitsByAdminName = new Map<string, string[]>();
-  try {
-    const adminTable = findAdminTable(options.map, options.level.id);
-    if (adminTable) {
-      const { rows: adminRows } = await loadTableRows(options.map, adminTable);
-      for (const row of adminRows) {
-        const rawName = String(attrGet(row, options.level.nameField) ?? "").trim();
-        const name = normalizePlaceName(rawName);
-        if (!name) continue;
-        const code = String(attrGet(row, "Custom_Unit_Code") ?? attrGet(row, "custom_unit_code") ?? "").trim();
-        const unit = String(attrGet(row, "Unit") ?? "").trim();
-        // Index under normalized + raw lower so geometry spelling always hits
-        const nameKeys = Array.from(new Set([name, rawName.toLowerCase()].filter(Boolean)));
-        for (const nk of nameKeys) {
-          if (code) {
-            const list = codesByAdminName.get(nk) ?? [];
-            if (!list.includes(code)) list.push(code);
-            codesByAdminName.set(nk, list);
-          }
-          if (unit) {
-            const list = unitsByAdminName.get(nk) ?? [];
-            if (!list.includes(unit)) list.push(unit);
-            unitsByAdminName.set(nk, list);
-          }
+  const indexAdminRows = (adminRows: Array<Record<string, unknown>>) => {
+    for (const row of adminRows) {
+      const rawName = String(attrGet(row, options.level.nameField) ?? "").trim();
+      const name = normalizePlaceName(rawName);
+      if (!name) continue;
+      const code = String(
+        attrGet(row, "Custom_Unit_Code") ?? attrGet(row, "custom_unit_code") ?? "",
+      ).trim();
+      const unit = String(attrGet(row, "Unit") ?? "").trim();
+      const nameKeys = Array.from(new Set([name, rawName.toLowerCase()].filter(Boolean)));
+      for (const nk of nameKeys) {
+        if (code) {
+          const list = codesByAdminName.get(nk) ?? [];
+          if (!list.includes(code)) list.push(code);
+          codesByAdminName.set(nk, list);
+        }
+        if (unit) {
+          const list = unitsByAdminName.get(nk) ?? [];
+          if (!list.includes(unit)) list.push(unit);
+          unitsByAdminName.set(nk, list);
         }
       }
     }
+  };
+  try {
+    const boundary = options.map.findLayer(options.level.layerTitles.boundary);
+    if (boundary) {
+      const feats = await options.map.queryAttributes(boundary, {
+        where: "1=1",
+        outFields: ["*"],
+        returnGeometry: false,
+        num: 50_000,
+      });
+      indexAdminRows(feats.map((f) => ({ ...(f.attributes ?? {}) })));
+    }
   } catch {
-    /* admin table optional */
+    /* boundary optional */
+  }
+  if (!codesByAdminName.size && !unitsByAdminName.size) {
+    try {
+      const adminTable = findAdminTable(options.map, options.level.id);
+      if (adminTable) {
+        const { rows: adminRows } = await loadTableRows(options.map, adminTable);
+        indexAdminRows(adminRows);
+      }
+    } catch {
+      /* admin table optional */
+    }
   }
 
   const sumCrimeForCodes = (codes: string[]): Record<string, number> | null => {

@@ -106,7 +106,7 @@ export async function codesForCrimeUnitName(
   return [...codes];
 }
 
-/** Admin place names for a crime unit via Custom_Unit_Code bridge. */
+/** Admin place names for a crime unit via Custom_Unit_Code / Unit on geometry or table. */
 export async function adminNamesForCrimeUnit(options: {
   map: MapLike;
   levelId: AdminLevelId;
@@ -116,13 +116,35 @@ export async function adminNamesForCrimeUnit(options: {
   upazila?: string | null;
 }): Promise<string[]> {
   const codes = await codesForCrimeUnitName(options.map, options.unitName);
-  const table = findAdminTable(options.map, options.levelId);
-  if (!table) return [];
   const level = ADMIN_LEVELS.find((l) => l.id === options.levelId);
   if (!level) return [];
-  const { rows } = await loadTableRows(options.map, table);
+
+  // Prefer boundary layer attributes (new web map: indicators + Unit on geometry)
+  let rows: Array<Record<string, unknown>> = [];
+  const boundary = options.map.findLayer(level.layerTitles.boundary);
+  if (boundary) {
+    try {
+      const features = await options.map.queryAttributes(boundary, {
+        where: "1=1",
+        outFields: ["*"],
+        returnGeometry: false,
+        num: 50_000,
+      });
+      rows = features.map((f) => ({ ...(f.attributes ?? {}) }));
+    } catch {
+      rows = [];
+    }
+  }
+  if (!rows.length) {
+    const table = findAdminTable(options.map, options.levelId);
+    if (!table) return [];
+    const loaded = await loadTableRows(options.map, table);
+    rows = loaded.rows;
+  }
+
   const codeSet = new Set(codes.map((c) => c.toLowerCase()));
   const names = new Set<string>();
+  const unitWant = options.unitName.trim().toLowerCase();
   const divWant = options.division ? normalizePlaceName(options.division) : null;
   const distWant = options.district ? normalizePlaceName(options.district) : null;
   const upzWant = options.upazila ? normalizePlaceName(options.upazila) : null;
@@ -132,11 +154,13 @@ export async function adminNamesForCrimeUnit(options: {
     )
       .trim()
       .toLowerCase();
+    const u = String(attrGet(row, "Unit") ?? "").trim().toLowerCase();
     if (codeSet.size) {
-      if (!code || !codeSet.has(code)) continue;
-    } else {
-      const u = String(attrGet(row, "Unit") ?? "").trim().toLowerCase();
-      if (u !== options.unitName.trim().toLowerCase()) continue;
+      if (!code || !codeSet.has(code)) {
+        if (u !== unitWant) continue;
+      }
+    } else if (u !== unitWant) {
+      continue;
     }
     if (divWant) {
       const d = normalizePlaceName(attrGet(row, "adm1_en"));
@@ -179,21 +203,50 @@ export async function loadCascadedUnitOptions(
 
   const codes = new Set<string>();
   const divWanted = normalizePlaceName(division);
+  // Collect Custom_Unit_Code from geometry layers first (new web map), then optional tables
   for (const levelId of ["division", "district"] as AdminLevelId[]) {
-    const table = findAdminTable(map, levelId);
-    if (!table) continue;
-    try {
-      const { rows } = await loadTableRows(map, table);
-      for (const row of rows) {
-        const d = normalizePlaceName(attrGet(row, "adm1_en"));
-        if (d !== divWanted) continue;
-        const code = String(
-          attrGet(row, "Custom_Unit_Code") ?? attrGet(row, "custom_unit_code") ?? "",
-        ).trim();
-        if (code) codes.add(code.toLowerCase());
+    const level = ADMIN_LEVELS.find((l) => l.id === levelId);
+    if (!level) continue;
+    const sources: Array<{ kind: "layer" | "table"; title: string }> = [
+      { kind: "layer", title: level.layerTitles.boundary },
+      { kind: "table", title: level.tableTitle },
+    ];
+    for (const src of sources) {
+      try {
+        if (src.kind === "layer") {
+          const layer = map.findLayer(src.title);
+          if (!layer) continue;
+          const features = await map.queryAttributes(layer, {
+            where: "1=1",
+            outFields: ["*"],
+            returnGeometry: false,
+            num: 50_000,
+          });
+          for (const f of features) {
+            const row = f.attributes ?? {};
+            const d = normalizePlaceName(attrGet(row, "adm1_en"));
+            if (d !== divWanted) continue;
+            const code = String(
+              attrGet(row, "Custom_Unit_Code") ?? attrGet(row, "custom_unit_code") ?? "",
+            ).trim();
+            if (code) codes.add(code.toLowerCase());
+          }
+        } else {
+          const table = findAdminTable(map, levelId);
+          if (!table) continue;
+          const { rows } = await loadTableRows(map, table);
+          for (const row of rows) {
+            const d = normalizePlaceName(attrGet(row, "adm1_en"));
+            if (d !== divWanted) continue;
+            const code = String(
+              attrGet(row, "Custom_Unit_Code") ?? attrGet(row, "custom_unit_code") ?? "",
+            ).trim();
+            if (code) codes.add(code.toLowerCase());
+          }
+        }
+      } catch {
+        /* optional */
       }
-    } catch {
-      /* optional */
     }
   }
 

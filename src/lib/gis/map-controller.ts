@@ -633,14 +633,16 @@ export class MapController {
     await this.zoomToFilters(filters, unitTrim);
   }
 
-  /** Admin feature names at a level that belong to the given Unit (from hosted table). */
+  /**
+   * Admin feature names at a level that belong to the given Unit.
+   * Prefers geometry boundary layer attributes (Unit / Custom_Unit_Code on layer);
+   * falls back to optional hosted admin table when present.
+   */
   private async namesForUnitOnLevel(
     level: (typeof ADMIN_LEVELS)[number],
     unit: string,
     filters: LocationFilters,
   ): Promise<string[]> {
-    const table = this.findLayer(level.tableTitle);
-    if (!table) return [];
     const unitEsc = unit.replaceAll("'", "''");
     const clauses = [`Unit = '${unitEsc}'`];
     if (filters.division && level.id !== "division") {
@@ -653,23 +655,34 @@ export class MapController {
       clauses.push(`adm3_en = '${filters.upazila.replaceAll("'", "''")}'`);
     }
     const where = clauses.join(" AND ");
-    try {
-      const features = await this.queryAttributes(table, {
-        where,
-        outFields: [level.nameField],
-        returnGeometry: false,
-        returnDistinctValues: true,
-        num: 5000,
-      });
-      const names = new Set<string>();
-      for (const f of features) {
-        const v = f.attributes?.[level.nameField];
-        if (v != null && String(v).trim()) names.add(String(v).trim());
+
+    const collect = async (source: EsriLayer | null): Promise<string[]> => {
+      if (!source) return [];
+      try {
+        const features = await this.queryAttributes(source, {
+          where,
+          outFields: [level.nameField],
+          returnGeometry: false,
+          returnDistinctValues: true,
+          num: 5000,
+        });
+        const names = new Set<string>();
+        for (const f of features) {
+          const v = f.attributes?.[level.nameField];
+          if (v != null && String(v).trim()) names.add(String(v).trim());
+        }
+        return Array.from(names);
+      } catch {
+        return [];
       }
-      return Array.from(names);
-    } catch {
-      return [];
-    }
+    };
+
+    // Prefer boundary layer (indicators + Unit live on geometry in the new web map)
+    const fromBoundary = await collect(this.findLayer(level.layerTitles.boundary));
+    if (fromBoundary.length) return fromBoundary;
+
+    // Legacy optional hosted admin table
+    return collect(this.findLayer(level.tableTitle));
   }
 
   async applyEdits(
@@ -1212,6 +1225,7 @@ export class MapController {
    * Build (once) a point-centroid cache for a chart/boundary layer.
    * One entry per admin unit = union of all polygon parts → centroid.
    * Subsequent chart applies reuse this cache (no re-query / re-centroid).
+   * Uses service centroids / geometry (no admin chart-locations JSON required).
    */
   private async ensureCentroidCache(
     layer: EsriLayer,
@@ -1220,14 +1234,7 @@ export class MapController {
     const existing = this.centroidCache.get(layer.id);
     if (existing && existing.size > 0) return existing;
 
-    // 1) Prefer static chart-location JSON in /public/chart-locations/{level}.json
-    const fromJson = await this.loadChartLocationsFromJson(layer, keyField);
-    if (fromJson && fromJson.size > 0) {
-      this.centroidCache.set(layer.id, fromJson);
-      return fromJson;
-    }
-
-    // 2) Fallback: service centroids / light geometry query
+    // Service centroids / light geometry query (preferred — fields live on layers)
     const oid = layer.objectIdField || "OBJECTID";
     let features = await this.queryAttributes(layer, {
       where: "1=1",
