@@ -9,11 +9,14 @@
  *   - Boundary — filled polygons (bivariate / ternary / choropleth / predominant)
  *   - Chart    — pie charts drawn on the same polygons (size = total or a field)
  *
- * Indicator attributes live on hosted tables (not the geometry layers).
- * Join geometry layers to tables with `tableTitle` + `tableJoinFields`.
- * Crime_Data is joined by Unit (aggregated by year/month / dateFilter when set).
+ * Indicator attributes (Incident, Demography, Socio-Economic, POI) live on the
+ * boundary/chart geometry layers themselves (Division → Union attribute tables).
+ * No admin indicator table join is required. Optional `tableTitle` is kept only
+ * for legacy maps that still host Division.csv / District.csv / etc.
  *
- * Web map table titles use the .csv suffix (Division.csv, Crime_Data.csv, …).
+ * Crime_Data remains a separate hosted table, joined by Unit / Custom_Unit_Code
+ * (aggregated by year/month / dateFilter when set). Chart pie positions use
+ * service centroids from the geometry layers (no admin JSON required).
  */
 
 import { emptyDateFilter, type DateFilterState } from "@/lib/gis/date-filter";
