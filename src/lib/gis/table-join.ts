@@ -120,28 +120,29 @@ function normalizeTableTitle(title: string): string {
 function matchTableLayer(map: MapLike, title: string): EsriLayer | null {
   const wanted = title.trim().toLowerCase();
   const wantedNorm = normalizeTableTitle(title);
+  if (!wantedNorm) return null;
+
   const exact = map.findLayer(title);
-  if (exact) return exact;
+  // Reject geometry layers (Boundary / Chart) when looking up hosted tables
+  const isGeometryTitle = (t: string) =>
+    /\b(boundary|chart)\b/i.test(t) || /boundary$/i.test(t) || /chart$/i.test(t);
+
+  if (exact && !isGeometryTitle(exact.title || "")) return exact;
+
   const alt = wanted.endsWith(".csv") ? wanted.slice(0, -4) : `${wanted}.csv`;
   const altHit = map.findLayer(alt);
-  if (altHit) return altHit;
-  // Prefer map.findLayer (includes hosted tables via allDataLayers)
+  if (altHit && !isGeometryTitle(altHit.title || "")) return altHit;
+
   const layers =
-    typeof (map as { allDataLayers?: () => EsriLayer[] }).allDataLayers === "function"
-      ? (map as { allDataLayers: () => EsriLayer[] }).allDataLayers()
-      : map.featureLayers();
+    typeof map.allDataLayers === "function" ? map.allDataLayers() : map.featureLayers();
+
   for (const layer of layers) {
-    const t = (layer.title || "").trim().toLowerCase();
+    const raw = (layer.title || "").trim();
+    if (isGeometryTitle(raw)) continue;
+    const t = raw.toLowerCase();
     if (t === wanted || t === alt) return layer;
     if (t === `${wanted} table` || t === `table ${wanted}`) return layer;
-    if (normalizeTableTitle(t) === wantedNorm) return layer;
-  }
-  // Soft: "Crime_Data" / "Crime Data" / "crime data.csv"
-  for (const layer of layers) {
-    const tNorm = normalizeTableTitle(layer.title || "");
-    if (tNorm && (tNorm.includes(wantedNorm) || wantedNorm.includes(tNorm))) {
-      return layer;
-    }
+    if (normalizeTableTitle(raw) === wantedNorm) return layer;
   }
   return null;
 }
@@ -297,10 +298,17 @@ export async function queryJoinedAttributes(options: {
   });
 
   if (!table) {
+    // Indicators live on geometry attributes (new web map) — no admin table join
     let rows = layerFeatures.map((f) => ({ ...(f.attributes ?? {}) }));
     if (unitFilter) {
       const u = unitFilter.trim().toLowerCase();
-      rows = rows.filter((r) => normalizeKeyPart(attrGet(r, "Unit")) === u);
+      const filtered = rows.filter((r) => {
+        const unit = normalizeKeyPart(attrGet(r, "Unit"));
+        const code = normalizeKeyPart(attrGet(r, "Custom_Unit_Code"));
+        return unit === u || code === u;
+      });
+      // If Unit is missing on geometry or no match, keep unfiltered so symbology still works
+      if (filtered.length) rows = filtered;
     }
     return rows;
   }
