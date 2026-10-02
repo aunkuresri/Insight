@@ -429,9 +429,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     let crimeFilterOptions = emptyCrimeFilterOptions();
     try {
       const loaded = await loadCrimeFilterOptions(map);
-      const units = filters.division
-        ? await loadCascadedUnitOptions(map, filters.division)
-        : [];
+      // Always load units: all when no division; division-scoped when set
+      let units: string[] = loaded.units;
+      try {
+        units = await loadCascadedUnitOptions(map, filters.division);
+      } catch {
+        units = loaded.units;
+      }
       crimeFilterOptions = {
         units,
         years: loaded.years,
