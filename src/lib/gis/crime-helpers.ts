@@ -129,6 +129,7 @@ export async function adminNamesForCrimeUnit(options: {
         outFields: ["*"],
         returnGeometry: false,
         num: 50_000,
+        ignoreDefinitionExpression: true,
       });
       rows = features.map((f) => ({ ...(f.attributes ?? {}) }));
     } catch {
@@ -221,6 +222,7 @@ export async function loadCascadedUnitOptions(
             outFields: ["*"],
             returnGeometry: false,
             num: 50_000,
+            ignoreDefinitionExpression: true,
           });
           for (const f of features) {
             const row = f.attributes ?? {};

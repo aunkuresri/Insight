@@ -979,9 +979,14 @@ export class MapController {
       returnCentroid?: boolean;
       returnDistinctValues?: boolean;
       geometry?: unknown | null;
+      /**
+       * When true, temporarily clear layer.definitionExpression so the query
+       * is not ANDed with a stale filter (e.g. 1=0 from hide-coarser).
+       */
+      ignoreDefinitionExpression?: boolean;
     } = {},
   ): Promise<EsriFeature[]> {
-    const where = options.where || layer.definitionExpression || "1=1";
+    const where = options.where || (!options.ignoreDefinitionExpression ? layer.definitionExpression : null) || "1=1";
     const query: Record<string, unknown> = {
       where,
       outFields: options.outFields ?? ["*"],
@@ -1006,8 +1011,29 @@ export class MapController {
     } catch {
       /* load optional */
     }
-    const result = await layer.queryFeatures(query);
-    return result.features ?? [];
+
+    // Layer.definitionExpression is ALWAYS applied by the API on top of query.where.
+    // Temporarily clear it when caller needs unfiltered features (symbology / joins).
+    const prevDef = layer.definitionExpression;
+    if (options.ignoreDefinitionExpression) {
+      try {
+        layer.definitionExpression = "1=1";
+      } catch {
+        /* read-only optional */
+      }
+    }
+    try {
+      const result = await layer.queryFeatures(query);
+      return result.features ?? [];
+    } finally {
+      if (options.ignoreDefinitionExpression) {
+        try {
+          layer.definitionExpression = prevDef;
+        } catch {
+          /* restore optional */
+        }
+      }
+    }
   }
 
   async queryStats(

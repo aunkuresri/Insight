@@ -105,6 +105,7 @@ export type MapLike = {
       returnGeometry?: boolean;
       returnDistinctValues?: boolean;
       geometry?: unknown | null;
+      ignoreDefinitionExpression?: boolean;
     },
   ) => Promise<EsriFeature[]>;
 };
@@ -290,11 +291,13 @@ export async function queryJoinedAttributes(options: {
   const table = findAdminTable(map, level.id);
 
   const layerFeatures = await map.queryAttributes(layer, {
-    where: where || layer.definitionExpression || "1=1",
+    where: where || "1=1",
     outFields: ["*"],
     returnGeometry: false,
     geometry,
     num: num ?? 50_000,
+    // definitionExpression is ANDed by the API — clear it for joins/symbology
+    ignoreDefinitionExpression: true,
   });
 
   if (!table) {
@@ -585,6 +588,7 @@ export async function queryJoinedCrimeAttributes(options: {
         outFields: ["*"],
         returnGeometry: false,
         num: 50_000,
+        ignoreDefinitionExpression: true,
       });
       indexAdminRows(feats.map((f) => ({ ...(f.attributes ?? {}) })));
     }
@@ -637,11 +641,12 @@ export async function queryJoinedCrimeAttributes(options: {
   };
 
   const layerFeatures = await options.map.queryAttributes(options.layer, {
-    where: options.where || options.layer.definitionExpression || "1=1",
+    where: options.where || "1=1",
     outFields: ["*"],
     returnGeometry: false,
     geometry: options.geometry,
     num: 50_000,
+    ignoreDefinitionExpression: true,
   });
 
   let merged = layerFeatures.map((f) => {
