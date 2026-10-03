@@ -396,12 +396,38 @@ export class MapController {
       scaleBar,
     );
 
+    // Ensure Boundary/Chart feature layers are listable + queryable (web map may hide children)
+    for (const layer of this.allDataLayers()) {
+      try {
+        const anyLayer = layer as EsriLayer & { listMode?: string; isTable?: boolean };
+        // Show geometry layers in the LayerList (groups still nest them)
+        if (/boundary|chart/i.test(layer.title || "")) {
+          anyLayer.listMode = "show";
+        }
+        // Keep hosted tables out of the operational layer list noise
+        if (anyLayer.isTable || /csv|crime_data/i.test(layer.title || "")) {
+          anyLayer.listMode = anyLayer.listMode || "hide";
+        }
+      } catch {
+        /* listMode optional */
+      }
+    }
+
     for (const layer of this.featureLayers()) {
       this.originalRenderers.set(layer.id, layer.renderer);
       this.originalPopupTemplates.set(layer.id, layer.popupTemplate ?? null);
 
+      // Ensure group parents are visible so children can draw
+      try {
+        const parent = (layer as EsriLayer & { parent?: { visible?: boolean; type?: string } }).parent;
+        if (parent && parent.type === "group") parent.visible = true;
+      } catch {
+        /* parent optional */
+      }
+
       if (isChartLayer(layer)) {
         layer.popupEnabled = false;
+        // Chart layers stay in the list but default visibility follows the web map
         continue;
       }
 
@@ -526,11 +552,17 @@ export class MapController {
     if (altHit) return altHit;
     const byNorm = layers.find((layer) => norm(layer.title || "") === wantedNorm);
     if (byNorm) return byNorm;
-    const soft = layers.find((layer) => {
-      const t = (layer.title || "").trim().toLowerCase();
-      return t.includes(wanted) || wanted.includes(t);
-    });
-    return soft ?? null;
+    // Soft match only for tables (csv / crime / data) — never for Boundary/Chart titles
+    const isTableLookup = /csv|table|crime|data/i.test(wanted);
+    if (isTableLookup) {
+      const soft = layers.find((layer) => {
+        const t = (layer.title || "").trim().toLowerCase();
+        if (/\b(boundary|chart)\b/i.test(t)) return false;
+        return t.includes(wanted) || wanted.includes(t) || norm(t).includes(wantedNorm);
+      });
+      if (soft) return soft;
+    }
+    return null;
   }
 
   layersFor(group: LayerGroupId, levelId: AdminLevelId | "all"): EsriLayer[] {
@@ -986,23 +1018,14 @@ export class MapController {
       ignoreDefinitionExpression?: boolean;
     } = {},
   ): Promise<EsriFeature[]> {
-    const where = options.where || (!options.ignoreDefinitionExpression ? layer.definitionExpression : null) || "1=1";
-    const query: Record<string, unknown> = {
-      where,
-      outFields: options.outFields ?? ["*"],
-      returnGeometry: options.returnGeometry ?? false,
-      num: options.num,
-      orderByFields: options.orderByFields,
-      returnDistinctValues: options.returnDistinctValues,
-    };
-    if (options.returnCentroid) {
-      query.returnCentroid = true;
-    }
-    if (options.geometry) {
-      query.geometry = options.geometry;
-      query.spatialRelationship = "intersects";
-    }
-    // Ensure layer/table metadata + capability is ready (hosted tables / CSV)
+    const where =
+      options.where ||
+      (!options.ignoreDefinitionExpression ? layer.definitionExpression : null) ||
+      "1=1";
+    const outFields = options.outFields ?? ["*"];
+    const returnGeometry = options.returnGeometry ?? false;
+
+    // Ensure layer metadata is ready
     try {
       const loadable = layer as EsriLayer & { load?: () => Promise<unknown>; loaded?: boolean };
       if (typeof loadable.load === "function" && loadable.loaded === false) {
@@ -1012,28 +1035,97 @@ export class MapController {
       /* load optional */
     }
 
-    // Layer.definitionExpression is ALWAYS applied by the API on top of query.where.
-    // Temporarily clear it when caller needs unfiltered features (symbology / joins).
-    const prevDef = layer.definitionExpression;
-    if (options.ignoreDefinitionExpression) {
-      try {
-        layer.definitionExpression = "1=1";
-      } catch {
-        /* read-only optional */
+    const buildQuery = (): Record<string, unknown> => {
+      const query: Record<string, unknown> = {
+        where,
+        outFields,
+        returnGeometry,
+        num: options.num ?? 50_000,
+        orderByFields: options.orderByFields,
+        returnDistinctValues: options.returnDistinctValues,
+      };
+      if (options.returnCentroid) query.returnCentroid = true;
+      if (options.geometry) {
+        query.geometry = options.geometry;
+        query.spatialRelationship = "intersects";
       }
-    }
-    try {
-      const result = await layer.queryFeatures(query);
-      return result.features ?? [];
-    } finally {
-      if (options.ignoreDefinitionExpression) {
+      return query;
+    };
+
+    // Layer.definitionExpression is ALWAYS ANDed by the API. Clear it when requested.
+    const prevDef = layer.definitionExpression;
+    const clearDef = options.ignoreDefinitionExpression === true;
+    if (clearDef) {
+      try {
+        // null is more reliable than "1=1" for fully disabling the filter
+        (layer as { definitionExpression: string | null }).definitionExpression = null;
+      } catch {
         try {
-          layer.definitionExpression = prevDef;
+          layer.definitionExpression = "1=1";
         } catch {
-          /* restore optional */
+          /* read-only */
         }
       }
     }
+
+    let features: EsriFeature[] = [];
+    try {
+      // Prefer createQuery() when available (proper Query instance)
+      let result: { features?: EsriFeature[] };
+      if (typeof layer.createQuery === "function") {
+        const q = layer.createQuery();
+        Object.assign(q, buildQuery());
+        // createQuery copies definitionExpression — override after clear
+        if (clearDef) {
+          (q as { where?: string }).where = where;
+          try {
+            (q as { definitionExpression?: string | null }).definitionExpression = null;
+          } catch {
+            /* optional */
+          }
+        }
+        result = await layer.queryFeatures(q);
+      } else {
+        result = await layer.queryFeatures(buildQuery());
+      }
+      features = result.features ?? [];
+    } catch (err) {
+      console.warn("[map] queryFeatures failed", layer.title, err);
+      features = [];
+    }
+
+    // Fallback: query features already loaded in the view (works when service query is empty)
+    if (!features.length && this.view) {
+      try {
+        const lv = await this.view.whenLayerView(layer);
+        // wait briefly for layerView to finish updating
+        await new Promise((r) => setTimeout(r, 150));
+        const lvQuery =
+          typeof layer.createQuery === "function" ? layer.createQuery() : { where: "1=1" };
+        Object.assign(lvQuery as object, {
+          where: "1=1",
+          outFields,
+          returnGeometry,
+          num: options.num ?? 50_000,
+        });
+        const lvResult = await (
+          lv as { queryFeatures: (q: unknown) => Promise<{ features?: EsriFeature[] }> }
+        ).queryFeatures(lvQuery);
+        features = lvResult.features ?? [];
+      } catch (err) {
+        console.warn("[map] layerView queryFeatures failed", layer.title, err);
+      }
+    }
+
+    if (clearDef) {
+      try {
+        layer.definitionExpression = prevDef;
+      } catch {
+        /* restore optional */
+      }
+    }
+
+    return features;
   }
 
   async queryStats(
