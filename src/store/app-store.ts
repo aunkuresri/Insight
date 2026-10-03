@@ -900,23 +900,26 @@ export const useAppStore = create<AppState>((set, get) => ({
               map,
               level: levelMatch,
               layer,
-              where,
-              unitFilter: crimeFilters.unit,
+              where: "1=1",
+              unitFilter: null,
             });
-          } catch {
+          } catch (e) {
+            console.warn("[symbology] queryJoinedAttributes failed", layer.title, e);
             adminRows = [];
           }
-          // Fallback: ignore definitionExpression / unit if empty (new map: attrs on geometry)
+          // Direct layer query fallback (bypasses join helpers entirely)
           if (!adminRows.length) {
             try {
-              adminRows = await queryJoinedAttributes({
-                map,
-                level: levelMatch,
-                layer,
+              const feats = await map.queryAttributes(layer, {
                 where: "1=1",
-                unitFilter: null,
+                outFields: ["*"],
+                returnGeometry: false,
+                num: 50_000,
+                ignoreDefinitionExpression: true,
               });
-            } catch {
+              adminRows = feats.map((f) => ({ ...(f.attributes ?? {}) }));
+            } catch (e) {
+              console.warn("[symbology] direct queryAttributes failed", layer.title, e);
               adminRows = [];
             }
           }
