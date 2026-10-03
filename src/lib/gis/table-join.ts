@@ -95,6 +95,8 @@ export function buildJoinKeyFallbacks(
 export type MapLike = {
   findLayer: (title: string) => EsriLayer | null;
   featureLayers: () => EsriLayer[];
+  /** Geometry + hosted tables (MapController.allDataLayers). */
+  allDataLayers?: () => EsriLayer[];
   queryAttributes: (
     layer: EsriLayer,
     options?: {
@@ -103,6 +105,7 @@ export type MapLike = {
       orderByFields?: string[];
       num?: number;
       returnGeometry?: boolean;
+      returnCentroid?: boolean;
       returnDistinctValues?: boolean;
       geometry?: unknown | null;
       ignoreDefinitionExpression?: boolean;

@@ -71,6 +71,11 @@ export type EsriLayer = {
   queryFeatureCount: (query: Record<string, unknown>) => Promise<number>;
   createQuery?: () => Record<string, unknown>;
   url?: string;
+  load?: () => Promise<unknown>;
+  loaded?: boolean;
+  listMode?: string;
+  isTable?: boolean;
+  parent?: { visible?: boolean; type?: string };
   applyEdits?: (edits: {
     updateFeatures?: Array<{ attributes: Record<string, unknown> }>;
   }) => Promise<{ updateFeatureResults?: Array<{ objectId?: number; error?: unknown }> }>;
@@ -1007,57 +1012,19 @@ export class MapController {
       orderByFields?: string[];
       num?: number;
       returnGeometry?: boolean;
-      /** Prefer service-side centroid (fast) over full polygon geometry. */
       returnCentroid?: boolean;
       returnDistinctValues?: boolean;
       geometry?: unknown | null;
-      /**
-       * When true, temporarily clear layer.definitionExpression so the query
-       * is not ANDed with a stale filter (e.g. 1=0 from hide-coarser).
-       */
       ignoreDefinitionExpression?: boolean;
     } = {},
   ): Promise<EsriFeature[]> {
-    const where =
-      options.where ||
-      (!options.ignoreDefinitionExpression ? layer.definitionExpression : null) ||
-      "1=1";
-    const outFields = options.outFields ?? ["*"];
-    const returnGeometry = options.returnGeometry ?? false;
-
-    // Ensure layer metadata is ready
-    try {
-      const loadable = layer as EsriLayer & { load?: () => Promise<unknown>; loaded?: boolean };
-      if (typeof loadable.load === "function" && loadable.loaded === false) {
-        await loadable.load();
-      }
-    } catch {
-      /* load optional */
-    }
-
-    const buildQuery = (): Record<string, unknown> => {
-      const query: Record<string, unknown> = {
-        where,
-        outFields,
-        returnGeometry,
-        num: options.num ?? 50_000,
-        orderByFields: options.orderByFields,
-        returnDistinctValues: options.returnDistinctValues,
-      };
-      if (options.returnCentroid) query.returnCentroid = true;
-      if (options.geometry) {
-        query.geometry = options.geometry;
-        query.spatialRelationship = "intersects";
-      }
-      return query;
-    };
-
-    // Layer.definitionExpression is ALWAYS ANDed by the API. Clear it when requested.
+    // Match the working feature-class path: page through results (maxRecordCount safe).
+    // When ignoreDefinitionExpression is set, temporarily clear layer filter so joins
+    // / symbology can read all attributes even if the map is filtered.
     const prevDef = layer.definitionExpression;
     const clearDef = options.ignoreDefinitionExpression === true;
     if (clearDef) {
       try {
-        // null is more reliable than "1=1" for fully disabling the filter
         (layer as { definitionExpression: string | null }).definitionExpression = null;
       } catch {
         try {
@@ -1068,64 +1035,49 @@ export class MapController {
       }
     }
 
-    let features: EsriFeature[] = [];
     try {
-      // Prefer createQuery() when available (proper Query instance)
-      let result: { features?: EsriFeature[] };
-      if (typeof layer.createQuery === "function") {
-        const q = layer.createQuery();
-        Object.assign(q, buildQuery());
-        // createQuery copies definitionExpression — override after clear
-        if (clearDef) {
-          (q as { where?: string }).where = where;
-          try {
-            (q as { definitionExpression?: string | null }).definitionExpression = null;
-          } catch {
-            /* optional */
-          }
+      const where =
+        options.where ||
+        (!clearDef ? layer.definitionExpression : null) ||
+        "1=1";
+      const pageSize = 2000;
+      const features: EsriFeature[] = [];
+      let start = 0;
+      const hardCap = options.num ?? 20_000;
+      const geometry = options.geometry ?? null;
+
+      while (features.length < hardCap) {
+        const take = Math.min(pageSize, hardCap - features.length);
+        const query: Record<string, unknown> = {
+          where,
+          outFields: options.outFields ?? ["*"],
+          returnGeometry: options.returnGeometry ?? false,
+          returnDistinctValues: options.returnDistinctValues ?? false,
+          orderByFields: options.orderByFields,
+          num: take,
+          start,
+        };
+        if (options.returnCentroid) query.returnCentroid = true;
+        if (geometry) {
+          query.geometry = geometry;
+          query.spatialRelationship = "intersects";
         }
-        result = await layer.queryFeatures(q);
-      } else {
-        result = await layer.queryFeatures(buildQuery());
+        const result = await layer.queryFeatures(query);
+        const batch = result.features ?? [];
+        features.push(...batch);
+        if (!result.exceededTransferLimit || batch.length === 0) break;
+        start += batch.length;
       }
-      features = result.features ?? [];
-    } catch (err) {
-      console.warn("[map] queryFeatures failed", layer.title, err);
-      features = [];
-    }
-
-    // Fallback: query features already loaded in the view (works when service query is empty)
-    if (!features.length && this.view) {
-      try {
-        const lv = await this.view.whenLayerView(layer);
-        // wait briefly for layerView to finish updating
-        await new Promise((r) => setTimeout(r, 150));
-        const lvQuery =
-          typeof layer.createQuery === "function" ? layer.createQuery() : { where: "1=1" };
-        Object.assign(lvQuery as object, {
-          where: "1=1",
-          outFields,
-          returnGeometry,
-          num: options.num ?? 50_000,
-        });
-        const lvResult = await (
-          lv as { queryFeatures: (q: unknown) => Promise<{ features?: EsriFeature[] }> }
-        ).queryFeatures(lvQuery);
-        features = lvResult.features ?? [];
-      } catch (err) {
-        console.warn("[map] layerView queryFeatures failed", layer.title, err);
+      return features;
+    } finally {
+      if (clearDef) {
+        try {
+          layer.definitionExpression = prevDef;
+        } catch {
+          /* restore optional */
+        }
       }
     }
-
-    if (clearDef) {
-      try {
-        layer.definitionExpression = prevDef;
-      } catch {
-        /* restore optional */
-      }
-    }
-
-    return features;
   }
 
   async queryStats(
