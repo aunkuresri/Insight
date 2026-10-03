@@ -14,7 +14,7 @@
  * No admin indicator table join is required. Optional `tableTitle` is kept only
  * for legacy maps that still host Division.csv / District.csv / etc.
  *
- * Crime_Data remains a separate hosted table, joined by Unit / Custom_Unit_Code
+ * Crime data remains a separate hosted table, joined by Unit / Custom_Unit_Code
  * (aggregated by year/month / dateFilter when set). Chart pie positions use
  * service centroids from the geometry layers (no admin JSON required).
  */
@@ -149,7 +149,8 @@ export const ADMIN_LEVELS: AdminLevel[] = [
 
 /** Crime time-series hosted table (by Unit / Custom_Unit_Code / year / month). */
 export const CRIME_TABLE = {
-  title: "Crime_Data.csv",
+  /** Primary title on current web map (also matches Crime_Data.csv via normalize). */
+  title: "Crime Data",
   joinFields: ["Unit", "Custom_Unit_Code"],
 } as const;
 
@@ -199,7 +200,7 @@ export const FILTER_KEYS: AdminLevelId[] = ["division", "district", "upazila", "
 
 export type LocationFilters = Record<AdminLevelId, string | null>;
 
-/** Crime_Data temporal / unit filters (independent of admin geography). */
+/** Crime temporal / unit filters (independent of admin geography). */
 export type CrimeFilters = {
   unit: string | null;
   /** Legacy exact year — still used when dateFilter.mode === "exact" */
