@@ -14,9 +14,12 @@
  * No admin indicator table join is required. Optional `tableTitle` is kept only
  * for legacy maps that still host Division.csv / District.csv / etc.
  *
- * Crime_Data remains a separate hosted table, joined by Unit / Custom_Unit_Code
- * (aggregated by year/month / dateFilter when set). Chart pie positions use
- * service centroids from the geometry layers (no admin JSON required).
+ * Join rules:
+ *   - Crime_Data hosted table → join on Unit only
+ *   - All other indicators → administrative name fields:
+ *       Division adm1_en, District adm2_en, Upazila adm3_en, Union adm4_en
+ *   - Mixed selection: Crime values join on Unit; other indicators on adm* fields
+ * Chart pie positions use service centroids from the geometry layers.
  */
 
 import { emptyDateFilter, type DateFilterState } from "@/lib/gis/date-filter";
@@ -83,7 +86,7 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       chart: "Division Chart",
     },
     tableTitle: "Division.csv",
-    tableJoinFields: ["adm1_en", "unit"],
+    tableJoinFields: ["adm1_en"],
     minScale: 0,
     maxScale: 2_629_532,
     viewScale: 4_200_000,
@@ -102,7 +105,7 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       chart: "District Chart",
     },
     tableTitle: "District.csv",
-    tableJoinFields: ["adm2_en", "unit"],
+    tableJoinFields: ["adm2_en"],
     minScale: 2_629_532,
     maxScale: 689_316,
     viewScale: 1_350_000,
@@ -121,7 +124,7 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       chart: "Upazila Chart",
     },
     tableTitle: "Upazila.csv",
-    tableJoinFields: ["adm3_en", "unit"],
+    tableJoinFields: ["adm3_en"],
     minScale: 689_319,
     maxScale: 115_648,
     viewScale: 260_000,
@@ -140,7 +143,7 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       chart: "Union Chart",
     },
     tableTitle: "Union.csv",
-    tableJoinFields: ["adm4_en", "unit", "custom_unit_code"],
+    tableJoinFields: ["adm4_en"],
     minScale: 115_648,
     maxScale: 0,
     viewScale: 36_000,
@@ -158,7 +161,8 @@ export const CRIME_TABLE = {
   title: "Crime Data",
   /** Alternate titles to try when discovering the table on the web map. */
   titleAliases: ["Crime_Data.csv", "Crime_Data", "CrimeData", "Crime Data.csv"],
-  joinFields: ["unit", "custom_unit_code", "Unit", "Custom_Unit_Code"],
+  /** Crime_Data joins to geometry on Unit only (not adm* fields). */
+  joinFields: ["unit", "Unit"],
 } as const;
 
 /** Calendar month order for filter dropdowns. */
