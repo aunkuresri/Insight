@@ -95,8 +95,6 @@ export function buildJoinKeyFallbacks(
 export type MapLike = {
   findLayer: (title: string) => EsriLayer | null;
   featureLayers: () => EsriLayer[];
-  /** Geometry + hosted tables (MapController.allDataLayers). */
-  allDataLayers?: () => EsriLayer[];
   queryAttributes: (
     layer: EsriLayer,
     options?: {
@@ -105,10 +103,8 @@ export type MapLike = {
       orderByFields?: string[];
       num?: number;
       returnGeometry?: boolean;
-      returnCentroid?: boolean;
       returnDistinctValues?: boolean;
       geometry?: unknown | null;
-      ignoreDefinitionExpression?: boolean;
     },
   ) => Promise<EsriFeature[]>;
 };
@@ -124,29 +120,16 @@ function normalizeTableTitle(title: string): string {
 function matchTableLayer(map: MapLike, title: string): EsriLayer | null {
   const wanted = title.trim().toLowerCase();
   const wantedNorm = normalizeTableTitle(title);
-  if (!wantedNorm) return null;
-
   const exact = map.findLayer(title);
-  // Reject geometry layers (Boundary / Chart) when looking up hosted tables
-  const isGeometryTitle = (t: string) =>
-    /\b(boundary|chart)\b/i.test(t) || /boundary$/i.test(t) || /chart$/i.test(t);
-
-  if (exact && !isGeometryTitle(exact.title || "")) return exact;
-
+  if (exact) return exact;
   const alt = wanted.endsWith(".csv") ? wanted.slice(0, -4) : `${wanted}.csv`;
   const altHit = map.findLayer(alt);
-  if (altHit && !isGeometryTitle(altHit.title || "")) return altHit;
-
-  const layers =
-    typeof map.allDataLayers === "function" ? map.allDataLayers() : map.featureLayers();
-
-  for (const layer of layers) {
-    const raw = (layer.title || "").trim();
-    if (isGeometryTitle(raw)) continue;
-    const t = raw.toLowerCase();
+  if (altHit) return altHit;
+  for (const layer of map.featureLayers()) {
+    const t = (layer.title || "").trim().toLowerCase();
     if (t === wanted || t === alt) return layer;
     if (t === `${wanted} table` || t === `table ${wanted}`) return layer;
-    if (normalizeTableTitle(raw) === wantedNorm) return layer;
+    if (normalizeTableTitle(t) === wantedNorm) return layer;
   }
   return null;
 }
@@ -164,24 +147,46 @@ export function findAdminTable(map: MapLike, levelId: AdminLevelId): EsriLayer |
 export function findCrimeTable(map: MapLike): EsriLayer | null {
   const titles = [
     CRIME_TABLE.title,
-    "Crime_Data.csv",
-    "Crime_Data",
-    "Crime Data",
-    "crime_data",
-    "CrimeData",
+    ...((CRIME_TABLE as { titleAliases?: readonly string[] }).titleAliases ?? []),
   ];
-  for (const title of titles) {
-    const hit = findHostedTable(map, title);
+  for (const t of titles) {
+    const hit = findHostedTable(map, t);
     if (hit) return hit;
   }
-  // Last resort: any layer/table whose title normalizes to contain "crimedata"
-  const layers =
-    typeof map.allDataLayers === "function" ? map.allDataLayers() : map.featureLayers();
-  for (const layer of layers) {
-    const t = (layer.title || "").toLowerCase().replace(/[\s_\-\.csv]+/g, "");
-    if (t.includes("crimedata") || t === "crime") return layer;
+  // Soft match any layer/table whose normalized title contains "crime"
+  for (const layer of map.featureLayers()) {
+    const n = normalizeTableTitle(layer.title || "");
+    if (n.includes("crime") && (n.includes("data") || n === "crime")) return layer;
   }
   return null;
+}
+
+/**
+ * Resolve a Crime unit name (e.g. DMP, Barishal Range) to custom_unit_code values.
+ * Geometry layers use different Unit labels (Dhaka City Corporation) but share codes.
+ */
+export async function resolveCrimeUnitCodes(
+  map: MapLike,
+  unitName: string,
+): Promise<string[]> {
+  if (!unitName?.trim()) return [];
+  const table = findCrimeTable(map);
+  if (!table) return [];
+  const { rows } = await loadTableRows(map, table);
+  const want = unitName.trim().toLowerCase();
+  const wantNorm = normalizePlaceName(unitName);
+  const codes = new Set<string>();
+  for (const row of rows) {
+    const u = String(attrGet(row, "unit") ?? attrGet(row, "unit") ?? attrGet(row, "Unit") ?? "")
+      .trim()
+      .toLowerCase();
+    if (u !== want && normalizePlaceName(u) !== wantNorm) continue;
+    const code = String(
+      attrGet(row, "custom_unit_code") ?? attrGet(row, "custom_unit_code") ?? attrGet(row, "Custom_Unit_Code") ?? "",
+    ).trim();
+    if (code) codes.add(code);
+  }
+  return [...codes];
 }
 
 export async function loadTableRows(
@@ -246,8 +251,8 @@ function rowMatchesCrimeFilters(
   filters?: Partial<CrimeFilters> | null,
   unitSet?: Set<string> | null,
 ): boolean {
-  const unit = String(attrGet(row, "Unit") ?? "").trim();
-  const code = String(attrGet(row, "Custom_Unit_Code") ?? "").trim();
+  const unit = String(attrGet(row, "unit") ?? attrGet(row, "Unit") ?? "").trim();
+  const code = String(attrGet(row, "custom_unit_code") ?? attrGet(row, "Custom_Unit_Code") ?? "").trim();
   if (filters?.unit) {
     const f = filters.unit.trim().toLowerCase();
     if (unit.toLowerCase() !== f && code.toLowerCase() !== f) return false;
@@ -294,45 +299,45 @@ export async function queryJoinedAttributes(options: {
   const table = findAdminTable(map, level.id);
 
   const layerFeatures = await map.queryAttributes(layer, {
-    where: where || "1=1",
+    where: where || layer.definitionExpression || "1=1",
     outFields: ["*"],
     returnGeometry: false,
     geometry,
     num: num ?? 50_000,
-    // definitionExpression is ANDed by the API — clear it for joins/symbology
-    ignoreDefinitionExpression: true,
   });
 
+  // Crime Unit names (DMP) ≠ geometry Unit labels (Dhaka City Corporation).
+  // Resolve Crime unit → custom_unit_code, then filter geometry by code.
+  const unitCodes = unitFilter
+    ? await resolveCrimeUnitCodes(map, unitFilter).catch(() => [] as string[])
+    : [];
+  const unitCodeSet = new Set(unitCodes.map((c) => c.toLowerCase()));
+  const matchesUnitFilter = (r: Record<string, unknown>): boolean => {
+    if (!unitFilter) return true;
+    const code = String(
+      attrGet(r, "Custom_Unit_Code") ?? attrGet(r, "custom_unit_code") ?? "",
+    )
+      .trim()
+      .toLowerCase();
+    if (unitCodeSet.size && code && unitCodeSet.has(code)) return true;
+    const u = normalizeKeyPart(attrGet(r, "Unit") ?? attrGet(r, "unit"));
+    return u === unitFilter.trim().toLowerCase();
+  };
+
   if (!table) {
-    // Indicators live on geometry attributes (new web map) — no admin table join
     let rows = layerFeatures.map((f) => ({ ...(f.attributes ?? {}) }));
-    if (unitFilter) {
-      const u = unitFilter.trim().toLowerCase();
-      const filtered = rows.filter((r) => {
-        const unit = normalizeKeyPart(attrGet(r, "Unit"));
-        const code = normalizeKeyPart(attrGet(r, "Custom_Unit_Code"));
-        return unit === u || code === u;
-      });
-      // If Unit is missing on geometry or no match, keep unfiltered so symbology still works
-      if (filtered.length) rows = filtered;
-    }
+    if (unitFilter) rows = rows.filter(matchesUnitFilter);
     return rows;
   }
 
   const { rows: tableRows } = await loadTableRows(map, table);
   let sourceRows = tableRows;
-  if (unitFilter) {
-    const u = unitFilter.trim().toLowerCase();
-    sourceRows = tableRows.filter((r) => normalizeKeyPart(attrGet(r, "Unit")) === u);
-  }
+  if (unitFilter) sourceRows = tableRows.filter(matchesUnitFilter);
   const index = indexTableRows(sourceRows, level.tableJoinFields);
   let merged = layerFeatures.map((f) =>
     mergeRow(f.attributes ?? {}, index, level.tableJoinFields),
   );
-  if (unitFilter) {
-    const u = unitFilter.trim().toLowerCase();
-    merged = merged.filter((r) => normalizeKeyPart(attrGet(r, "Unit")) === u);
-  }
+  if (unitFilter) merged = merged.filter(matchesUnitFilter);
 
   if (orderByFields?.length) {
     const spec = orderByFields[0]!;
@@ -423,7 +428,7 @@ export async function loadCrimeFilterOptions(map: MapLike): Promise<{
   const years = new Set<string>();
   const months = new Set<string>();
   for (const row of rows) {
-    const u = String(attrGet(row, "Unit") ?? "").trim();
+    const u = String(attrGet(row, "unit") ?? attrGet(row, "Unit") ?? "").trim();
     const y = String(attrGet(row, "year") ?? "").trim();
     const m = String(attrGet(row, "month") ?? "").trim();
     if (u) units.add(u);
@@ -455,7 +460,7 @@ export async function loadCascadedUnitOptions(
       const d = String(attrGet(row, "adm1_en") ?? "").trim().toLowerCase();
       if (d !== divWanted) continue;
     }
-    const u = String(attrGet(row, "Unit") ?? "").trim();
+    const u = String(attrGet(row, "unit") ?? attrGet(row, "Unit") ?? "").trim();
     if (u) units.add(u);
   }
   return [...units].sort((a, b) => a.localeCompare(b));
@@ -488,8 +493,8 @@ export async function queryCrimeAggregates(options: {
   for (const row of rows) {
     if (!rowMatchesCrimeFilters(row, options.crimeFilters, unitSet)) continue;
 
-    const unit = String(attrGet(row, "Unit") ?? "").trim();
-    const code = String(attrGet(row, "Custom_Unit_Code") ?? "").trim();
+    const unit = String(attrGet(row, "unit") ?? attrGet(row, "Unit") ?? "").trim();
+    const code = String(attrGet(row, "custom_unit_code") ?? attrGet(row, "Custom_Unit_Code") ?? "").trim();
     const key = (code || unit).toLowerCase() || "_";
     let agg = byUnitMap.get(key);
     if (!agg) {
@@ -544,7 +549,7 @@ export async function queryJoinedCrimeAttributes(options: {
   const byUnitName = new Map<string, Record<string, unknown>>();
   for (const row of crime.byUnit) {
     const code = String(row.Custom_Unit_Code ?? "").trim();
-    const u = String(row.Unit ?? "").trim();
+    const u = String(attrGet(row, "unit") ?? row.Unit ?? "").trim();
     if (code) byCode.set(code.toLowerCase(), row);
     if (u) {
       byUnitName.set(u.toLowerCase(), row);
@@ -567,7 +572,7 @@ export async function queryJoinedCrimeAttributes(options: {
       const code = String(
         attrGet(row, "Custom_Unit_Code") ?? attrGet(row, "custom_unit_code") ?? "",
       ).trim();
-      const unit = String(attrGet(row, "Unit") ?? "").trim();
+      const unit = String(attrGet(row, "unit") ?? attrGet(row, "Unit") ?? "").trim();
       const nameKeys = Array.from(new Set([name, rawName.toLowerCase()].filter(Boolean)));
       for (const nk of nameKeys) {
         if (code) {
@@ -591,7 +596,6 @@ export async function queryJoinedCrimeAttributes(options: {
         outFields: ["*"],
         returnGeometry: false,
         num: 50_000,
-        ignoreDefinitionExpression: true,
       });
       indexAdminRows(feats.map((f) => ({ ...(f.attributes ?? {}) })));
     }
@@ -644,18 +648,17 @@ export async function queryJoinedCrimeAttributes(options: {
   };
 
   const layerFeatures = await options.map.queryAttributes(options.layer, {
-    where: options.where || "1=1",
+    where: options.where || options.layer.definitionExpression || "1=1",
     outFields: ["*"],
     returnGeometry: false,
     geometry: options.geometry,
     num: 50_000,
-    ignoreDefinitionExpression: true,
   });
 
   let merged = layerFeatures.map((f) => {
     const attrs = { ...(f.attributes ?? {}) };
-    const featCode = String(attrGet(attrs, "Custom_Unit_Code") ?? "").trim();
-    const featUnit = String(attrGet(attrs, "Unit") ?? "").trim();
+    const featCode = String(attrGet(attrs, "custom_unit_code") ?? attrGet(attrs, "Custom_Unit_Code") ?? "").trim();
+    const featUnit = String(attrGet(attrs, "unit") ?? attrGet(attrs, "Unit") ?? "").trim();
     const adminNameRaw = String(attrGet(attrs, options.level.nameField) ?? "").trim();
     const adminName = normalizePlaceName(adminNameRaw);
 
@@ -726,8 +729,8 @@ export async function queryJoinedCrimeAttributes(options: {
   if (options.crimeFilters?.unit) {
     const u = options.crimeFilters.unit.trim().toLowerCase();
     merged = merged.filter((r) => {
-      const unit = normalizeKeyPart(attrGet(r, "Unit"));
-      const code = normalizeKeyPart(attrGet(r, "Custom_Unit_Code"));
+      const unit = normalizeKeyPart(attrGet(r, "unit") ?? attrGet(r, "Unit"));
+      const code = normalizeKeyPart(attrGet(r, "custom_unit_code") ?? attrGet(r, "Custom_Unit_Code"));
       return unit === u || code === u;
     });
   }
@@ -765,11 +768,11 @@ export async function unitsForLevelSelection(options: {
     layer: options.layer,
     where: options.where,
     geometry: options.geometry,
-    outFields: ["Unit", "Custom_Unit_Code", options.level.nameField],
+    outFields: ["unit", "custom_unit_code", "Unit", "Custom_Unit_Code", options.level.nameField],
   });
   const units = new Set<string>();
   for (const row of rows) {
-    const u = String(attrGet(row, "Unit") ?? "").trim();
+    const u = String(attrGet(row, "unit") ?? attrGet(row, "Unit") ?? "").trim();
     if (u) units.add(u);
   }
   return Array.from(units);

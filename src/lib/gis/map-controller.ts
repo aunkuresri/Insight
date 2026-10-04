@@ -561,12 +561,25 @@ export class MapController {
       .filter((i) => i >= 0)
       .reduce((a, b) => Math.max(a, b), -1);
 
-    // Pre-load name lists per level when Unit is set (Crime Unit ≠ always geometry Unit).
+    // Crime Unit (DMP) ≠ geometry Unit label (Dhaka City Corporation).
+    // Resolve selected Crime unit → custom_unit_code for reliable geometry filters.
+    // Division layer has one feature per unit (16 rows), so code filter applies there too.
+    let unitCodes: string[] = [];
+    if (unitTrim) {
+      try {
+        const { resolveCrimeUnitCodes } = await import("@/lib/gis/table-join");
+        unitCodes = await resolveCrimeUnitCodes(this, unitTrim);
+      } catch {
+        unitCodes = [];
+      }
+    }
+
+    // Pre-load admin name lists per level for the selected Crime unit (fallback).
     const namesByLevel = new Map<string, string[]>();
     if (unitTrim) {
       for (const level of ADMIN_LEVELS) {
         try {
-          const names = await this.namesForUnitOnLevel(level, unitTrim, filters);
+          const names = await this.namesForUnitOnLevel(level, unitTrim, filters, unitCodes);
           if (names.length) namesByLevel.set(level.id, names);
         } catch {
           /* table optional */
@@ -590,37 +603,45 @@ export class MapController {
           const schema = this.schemaOf(layer);
           const hasUnit = schema.some((f) => f.name.toLowerCase() === "unit");
           const hasCode = schema.some((f) => f.name.toLowerCase() === "custom_unit_code");
-          // Division polygons are whole divisions — never filter them by Unit=
-          // (one division contains many Units; Unit scopes district/upazila/union only).
-          const unitOnThisLevel = Boolean(unitTrim) && level.id !== "division";
-          expression =
-            whereForLevel(level, filters, unitOnThisLevel && hasUnit ? unitTrim : null) || "1=1";
+          // Admin geography filters only — Unit applied via custom_unit_code below
+          expression = whereForLevel(level, filters, null) || "1=1";
 
-          if (unitOnThisLevel && unitTrim) {
+          if (unitTrim) {
+            const parts: string[] = [];
+            // Real field names on layers / Crime Data: unit, custom_unit_code (lowercase)
+            const codeField =
+              schema.find((f) => f.name.toLowerCase() === "custom_unit_code")?.name ??
+              "custom_unit_code";
+            const unitField =
+              schema.find((f) => f.name.toLowerCase() === "unit")?.name ?? "unit";
+            if (hasCode && unitCodes.length) {
+              const inCodes = unitCodes
+                .map((c) => {
+                  const n = Number(c);
+                  return Number.isFinite(n) && String(n) === String(c).trim()
+                    ? String(n)
+                    : `'${String(c).replaceAll("'", "''")}'`;
+                })
+                .join(",");
+              parts.push(`${codeField} IN (${inCodes})`);
+            }
+            if (hasUnit) {
+              parts.push(`${unitField} = '${unitTrim.replaceAll("'", "''")}'`);
+            }
             const names = namesByLevel.get(level.id) ?? [];
             if (names.length) {
-              const nameField = level.nameField;
-              const inList = names
-                .map((n) => `'${n.replaceAll("'", "''")}'`)
-                .join(",");
-              const nameClause = `${nameField} IN (${inList})`;
-              // Prefer name IN list (reliable). If Unit field also exists, OR with Unit=
-              // so either matching path keeps features visible.
-              if (hasUnit) {
-                const unitClause = `Unit = '${unitTrim.replaceAll("'", "''")}'`;
-                const unitMatch = `(${unitClause}) OR (${nameClause})`;
-                expression =
-                  expression && expression !== "1=1"
-                    ? `(${expression}) AND (${unitMatch})`
-                    : unitMatch;
-              } else {
-                expression =
-                  expression && expression !== "1=1"
-                    ? `(${expression}) AND (${nameClause})`
-                    : nameClause;
-              }
-            } else if (!hasUnit && hasCode) {
-              // Last resort: keep admin filters only; crime join still scopes analytics
+              const nameField =
+                schema.find((f) => f.name.toLowerCase() === level.nameField.toLowerCase())
+                  ?.name ?? level.nameField;
+              const inList = names.map((n) => `'${n.replaceAll("'", "''")}'`).join(",");
+              parts.push(`${nameField} IN (${inList})`);
+            }
+            if (parts.length) {
+              const unitMatch = parts.map((p) => `(${p})`).join(" OR ");
+              expression =
+                expression && expression !== "1=1"
+                  ? `(${expression}) AND (${unitMatch})`
+                  : unitMatch;
             }
           }
           if (!expression) expression = "1=1";
@@ -633,8 +654,7 @@ export class MapController {
           /* optional */
         }
 
-        // Client-side joined chart layers must follow the same filter.
-        // Use name-field filter when possible — client points always carry adm*_en.
+        // Client-side joined chart layers share the same expression
         const joined = this.joinedChartLayers.get(layer.id);
         if (joined?.layer) {
           const jl = joined.layer as EsriLayer & {
@@ -642,21 +662,7 @@ export class MapController {
             refresh?: () => void;
             visible?: boolean;
           };
-          let chartExpr = expression;
-          if (!hideCoarser && unitTrim && level.id !== "division") {
-            const names = namesByLevel.get(level.id) ?? [];
-            if (names.length) {
-              const inList = names.map((n) => `'${n.replaceAll("'", "''")}'`).join(",");
-              const nameClause = `${level.nameField} IN (${inList})`;
-              const adminOnly = whereForLevel(level, filters, null) || "1=1";
-              chartExpr =
-                adminOnly !== "1=1" ? `(${adminOnly}) AND (${nameClause})` : nameClause;
-            }
-          } else if (!hideCoarser && level.id === "division") {
-            // Division chart: admin division filter only (no Unit=)
-            chartExpr = whereForLevel(level, filters, null) || "1=1";
-          }
-          jl.definitionExpression = chartExpr;
+          jl.definitionExpression = expression;
           try {
             jl.refresh?.();
           } catch {
@@ -670,17 +676,34 @@ export class MapController {
   }
 
   /**
-   * Admin feature names at a level that belong to the given Unit.
-   * Prefers geometry boundary layer attributes (Unit / Custom_Unit_Code on layer);
-   * falls back to optional hosted admin table when present.
+   * Admin feature names at a level that belong to the given Crime Unit.
+   * Prefer Custom_Unit_Code (Crime DMP=31 ↔ geometry Dhaka City Corporation=31);
+   * fall back to Unit name match.
    */
   private async namesForUnitOnLevel(
     level: (typeof ADMIN_LEVELS)[number],
     unit: string,
     filters: LocationFilters,
+    unitCodes: string[] = [],
   ): Promise<string[]> {
     const unitEsc = unit.replaceAll("'", "''");
-    const clauses = [`Unit = '${unitEsc}'`];
+    const clauses: string[] = [];
+    if (unitCodes.length) {
+      const inCodes = unitCodes
+        .map((c) => {
+          const n = Number(c);
+          return Number.isFinite(n) && String(n) === String(c).trim()
+            ? String(n)
+            : `'${String(c).replaceAll("'", "''")}'`;
+        })
+        .join(",");
+      // Prefer lowercase field names matching Division/District/… attribute tables
+      clauses.push(
+        `(custom_unit_code IN (${inCodes}) OR unit = '${unitEsc}')`,
+      );
+    } else {
+      clauses.push(`unit = '${unitEsc}'`);
+    }
     if (filters.division && level.id !== "division") {
       clauses.push(`adm1_en = '${filters.division.replaceAll("'", "''")}'`);
     }
@@ -704,7 +727,17 @@ export class MapController {
         });
         const names = new Set<string>();
         for (const f of features) {
-          const v = f.attributes?.[level.nameField];
+          const attrs = f.attributes ?? {};
+          let v: unknown = attrs[level.nameField];
+          if (v == null) {
+            const want = level.nameField.toLowerCase();
+            for (const [k, val] of Object.entries(attrs)) {
+              if (k.toLowerCase() === want) {
+                v = val;
+                break;
+              }
+            }
+          }
           if (v != null && String(v).trim()) names.add(String(v).trim());
         }
         return Array.from(names);
@@ -713,11 +746,8 @@ export class MapController {
       }
     };
 
-    // Prefer boundary layer (indicators + Unit live on geometry in the new web map)
     const fromBoundary = await collect(this.findLayer(level.layerTitles.boundary));
     if (fromBoundary.length) return fromBoundary;
-
-    // Legacy optional hosted admin table
     return collect(this.findLayer(level.tableTitle));
   }
 
@@ -1275,17 +1305,18 @@ export class MapController {
         | { attrs?: Record<string, unknown> }
         | undefined;
       const attrs = sample?.attrs ?? {};
+      const attrKeys = Object.keys(attrs).map((k) => k.toLowerCase());
       const hasFilterKeys =
-        "Unit" in attrs ||
-        "Custom_Unit_Code" in attrs ||
-        "adm1_en" in attrs ||
-        "adm2_en" in attrs;
+        attrKeys.includes("unit") ||
+        attrKeys.includes("custom_unit_code") ||
+        attrKeys.includes("adm1_en") ||
+        attrKeys.includes("adm2_en");
       if (hasFilterKeys) return existing;
       this.centroidCache.delete(layer.id);
     }
 
     // Service centroids / light geometry query (preferred — fields live on layers).
-    // Include Unit / Custom_Unit_Code / all adm* so client chart layers survive filters.
+    // Include unit / custom_unit_code / all adm* so client chart layers survive filters.
     const oid = layer.objectIdField || "OBJECTID";
     const cacheOutFields = [
       oid,
@@ -1294,8 +1325,8 @@ export class MapController {
       "adm2_en",
       "adm3_en",
       "adm4_en",
-      "Unit",
-      "Custom_Unit_Code",
+      "unit",
+      "custom_unit_code",
     ];
     let features = await this.queryAttributes(layer, {
       where: "1=1",
@@ -1509,7 +1540,14 @@ export class MapController {
           addKey(String(v ?? ""), row);
         }
       }
-      for (const alt of ["adm1_en", "adm2_en", "adm3_en", "adm4_en", "Unit", "Custom_Unit_Code"]) {
+      for (const alt of [
+        "adm1_en",
+        "adm2_en",
+        "adm3_en",
+        "adm4_en",
+        "unit",
+        "custom_unit_code",
+      ]) {
         for (const [k, v] of Object.entries(row)) {
           if (k.toLowerCase() === alt.toLowerCase()) {
             addKey(String(v ?? ""), row);
@@ -1637,8 +1675,15 @@ export class MapController {
         fields.push({ name: vf, type: "double", alias: vf });
       }
     }
-    for (const af of ["adm1_en", "adm2_en", "adm3_en", "adm4_en", "Unit", "Custom_Unit_Code"]) {
-      if (!fields.some((f) => f.name === af)) {
+    for (const af of [
+      "adm1_en",
+      "adm2_en",
+      "adm3_en",
+      "adm4_en",
+      "unit",
+      "custom_unit_code",
+    ]) {
+      if (!fields.some((f) => f.name.toLowerCase() === af.toLowerCase())) {
         fields.push({ name: af, type: "string" });
       }
     }

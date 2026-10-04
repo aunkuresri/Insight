@@ -30,7 +30,8 @@ export function whereForLevel(
     if (value) parts.push(sqlEq(ancestor.nameField, value));
   }
   if (unit && unit.trim()) {
-    parts.push(sqlEq("Unit", unit.trim()));
+    // Geometry + Crime Data field name is lowercase `unit` (not Unit)
+    parts.push(sqlEq("unit", unit.trim()));
   }
   return parts.join(" AND ");
 }
