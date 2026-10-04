@@ -429,13 +429,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     let crimeFilterOptions = emptyCrimeFilterOptions();
     try {
       const loaded = await loadCrimeFilterOptions(map);
-      // Always load units: all when no division; division-scoped when set
-      let units: string[] = loaded.units;
-      try {
-        units = await loadCascadedUnitOptions(map, filters.division);
-      } catch {
-        units = loaded.units;
-      }
+      const units = filters.division
+        ? await loadCascadedUnitOptions(map, filters.division)
+        : [];
       crimeFilterOptions = {
         units,
         years: loaded.years,
@@ -806,20 +802,27 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!map) return;
     const { symLayerGroup, symFieldsByGroup, symScheme, symSizeField, crimeFilters } = get();
     const symFields = symFieldsByGroup[symLayerGroup] ?? [];
-    const symAdminLevel = "all" as const;
     if (!symFields.length) {
       set({ toast: { kind: "info", message: "Select at least one indicator field." } });
       return;
     }
     set({ symApplying: true });
     try {
-      const layers = map.layersFor(symLayerGroup, symAdminLevel);
-      if (!layers.length) {
-        throw new Error("No matching web map layers were found for that group / level.");
-      }
+      // Prefer the level the user is viewing (fast). Also apply to other levels in
+      // the background so zoom still shows styled layers — without blocking the UI.
+      const currentLvl = get().currentLevel();
+      const primary = map.layersFor(symLayerGroup, currentLvl);
+      const others = map
+        .layersFor(symLayerGroup, "all")
+        .filter((l) => !primary.some((p) => p.id === l.id));
+      const layers = primary.length ? primary : map.layersFor(symLayerGroup, "all");
+      if (!layers.length) throw new Error("No matching web map layers were found for that group / level.");
+      // Stash for background pass
+      (map as unknown as { __pendingSymLayers?: typeof others }).__pendingSymLayers = others;
 
-      // Crime fields → Crime_Data.csv; everything else → geometry layer attributes
-      // (same as the earlier working feature-class path).
+      // Crime fields live on Crime_Data.csv; admin fields on Division/District/… tables.
+      // Mixed selection must join BOTH sources and merge by admin name — otherwise
+      // non-crime indicators become null when any crime field is selected.
       const isCrimeField = (id: string) => {
         for (const g of INDICATOR_GROUPS) {
           if (g.source === "crime" && g.fields.some((f) => f.id === id)) return true;
@@ -832,13 +835,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       const hasAdmin = adminFieldIds.length > 0;
 
       let lastLegend: AppliedLegend | null = null;
-
       for (const layer of layers) {
         const levelMatch =
           ADMIN_LEVELS.find(
             (l) =>
-              (layer.title || "").trim().toLowerCase() ===
-              l.layerTitles[symLayerGroup].toLowerCase(),
+              (layer.title || "").trim().toLowerCase() === l.layerTitles[symLayerGroup].toLowerCase(),
           ) ??
           ADMIN_LEVELS.find(
             (l) =>
@@ -851,10 +852,12 @@ export const useAppStore = create<AppState>((set, get) => ({
           throw new Error(`Could not match admin level for layer "${layer.title}".`);
         }
 
-        // Schema: layer fields (indicators on geometry) + synthetic crime field infos
-        const layerSchema = map.schemaOf(layer);
+        const adminSchema: FieldInfo[] = hasAdmin
+          ? await schemaForLevel(map, levelMatch, layer)
+          : map.schemaOf(layer);
+
         const schema: FieldInfo[] = [
-          ...layerSchema,
+          ...adminSchema,
           ...crimeFieldIds.map((id) => ({
             name: id,
             alias: labelForField(id),
@@ -867,14 +870,14 @@ export const useAppStore = create<AppState>((set, get) => ({
             if (isCrimeField(id)) {
               return { id, name: id, label: labelForField(id) };
             }
-            const info = resolveField(layerSchema, id);
+            const info = resolveField(adminSchema, id);
             return info ? { id, name: info.name, label: labelForField(id) } : null;
           })
           .filter((x): x is { id: string; name: string; label: string } => Boolean(x));
 
         if (!resolved.length) {
           throw new Error(
-            `None of the selected fields were found on "${layer.title}". Check indicator field names on the geometry layer.`,
+            `None of the selected fields were found on "${layer.title}" / its tables.`,
           );
         }
 
@@ -886,87 +889,67 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (isCrimeField(symSizeField)) {
             sizeName = symSizeField;
           } else {
-            sizeName = resolveField(layerSchema, symSizeField)?.name ?? null;
+            sizeName = resolveField(adminSchema, symSizeField)?.name ?? null;
           }
         }
 
-        // --- WORKING PATH: query geometry attributes directly (feature class) ---
-        const adminOutFields = [
-          ...new Set([
-            levelMatch.nameField,
-            "Unit",
-            "Custom_Unit_Code",
-            ...names.filter((n) => !isCrimeField(n)),
-            ...(sizeName && !isCrimeField(symSizeField) ? [sizeName] : []),
-          ]),
-        ];
+        const where = layer.definitionExpression || "1=1";
+        const keyFieldName = levelMatch.nameField;
 
-        let features = await map.queryAttributes(layer, {
-          outFields: adminOutFields.includes("*") ? ["*"] : adminOutFields,
-          returnGeometry: false,
-          ignoreDefinitionExpression: true,
-        });
-
-        // Fallback: all fields if named outFields returned nothing
-        if (!features.length) {
-          features = await map.queryAttributes(layer, {
-            outFields: ["*"],
-            returnGeometry: false,
-            ignoreDefinitionExpression: true,
-          });
+        // Admin + Crime joins in parallel (was sequential → slower load)
+        const crimeNames = crimeFieldIds.slice();
+        if (hasCrime && sizeName && isCrimeField(symSizeField) && !crimeNames.includes(sizeName)) {
+          crimeNames.push(sizeName);
         }
+        const [adminRows, crimeRows] = await Promise.all([
+          hasAdmin || !hasCrime
+            ? queryJoinedAttributes({
+                map,
+                level: levelMatch,
+                layer,
+                where,
+                unitFilter: crimeFilters.unit,
+              }).catch(() => [] as Array<Record<string, unknown>>)
+            : Promise.resolve([] as Array<Record<string, unknown>>),
+          hasCrime
+            ? queryJoinedCrimeAttributes({
+                map,
+                level: levelMatch,
+                layer,
+                fieldNames: crimeNames,
+                where,
+                crimeFilters,
+              }).catch(() => [] as Array<Record<string, unknown>>)
+            : Promise.resolve([] as Array<Record<string, unknown>>),
+        ]);
 
-        let rows: Array<Record<string, unknown>> = features.map((f) => ({
-          ...(f.attributes ?? {}),
-        }));
+        // Merge by admin name so mixed Crime + Demography (etc.) both have values
+        const mergeKey = (row: Record<string, unknown>) =>
+          String(attrValue(row, keyFieldName) ?? attrValue(row, "Unit") ?? "")
+            .trim()
+            .toLowerCase();
 
-        // --- ADDITIONAL: join Crime_Data when crime indicators are selected ---
-        if (hasCrime) {
-          const crimeNames = crimeFieldIds.slice();
-          if (sizeName && isCrimeField(symSizeField) && !crimeNames.includes(sizeName)) {
-            crimeNames.push(sizeName);
-          }
-          try {
-            const crimeRows = await queryJoinedCrimeAttributes({
-              map,
-              level: levelMatch,
-              layer,
-              fieldNames: crimeNames,
-              where: "1=1",
-              crimeFilters,
-            });
-            const keyField = levelMatch.nameField;
-            const mergeKey = (row: Record<string, unknown>) =>
-              String(attrValue(row, keyField) ?? attrValue(row, "Unit") ?? "")
-                .trim()
-                .toLowerCase();
-
-            if (hasAdmin && rows.length) {
-              const byKey = new Map<string, Record<string, unknown>>();
-              for (const row of rows) {
-                const k = mergeKey(row) || `__a_${byKey.size}`;
-                byKey.set(k, { ...row });
-              }
-              for (const row of crimeRows) {
-                const k = mergeKey(row);
-                if (!k) continue;
-                const prev = byKey.get(k);
-                byKey.set(k, prev ? { ...prev, ...row } : { ...row });
-              }
-              rows = Array.from(byKey.values());
-            } else if (crimeRows.length) {
-              // Crime-only symbology: use crime-joined rows
-              rows = crimeRows;
-            }
-          } catch (e) {
-            console.warn("[symbology] Crime_Data join failed", layer.title, e);
-            if (!hasAdmin) throw e;
+        const byKey = new Map<string, Record<string, unknown>>();
+        for (const row of adminRows) {
+          const k = mergeKey(row);
+          if (!k) continue;
+          byKey.set(k, { ...row });
+        }
+        for (const row of crimeRows) {
+          const k = mergeKey(row);
+          if (!k) continue;
+          const prev = byKey.get(k);
+          if (prev) {
+            byKey.set(k, { ...prev, ...row });
+          } else {
+            byKey.set(k, { ...row });
           }
         }
+        const rows = Array.from(byKey.values());
 
         if (!rows.length) {
           throw new Error(
-            `No features for "${layer.title}". Zoom to a scale where the layer draws, clear filters, and confirm indicator fields exist on the layer.`,
+            `No joined rows for "${layer.title}". Check filters and that the indicator tables are loaded.`,
           );
         }
 
@@ -987,9 +970,13 @@ export const useAppStore = create<AppState>((set, get) => ({
                 requestedScheme: symScheme,
               });
 
+        const layerFieldInfos = map.schemaOf(layer);
+        // Use the layer's actual field name casing so uniqueValue matches features.
+        const keyField =
+          resolveFieldName(layerFieldInfos, levelMatch.nameField) ?? levelMatch.nameField;
+        const valueFields = sizeName ? [...new Set([...names, sizeName])] : names;
+
         if (symLayerGroup === "chart") {
-          const keyField = levelMatch.nameField;
-          const valueFields = sizeName ? [...new Set([...names, sizeName])] : names;
           await map.applyJoinedChartRenderer({
             layer,
             rendererJson: built.renderer,
@@ -999,18 +986,19 @@ export const useAppStore = create<AppState>((set, get) => ({
             sizeField: sizeName,
           });
         } else {
-          // Prefer direct renderer when values already live on the layer
-          const layerFieldInfos = map.schemaOf(layer);
-          const valueFields = sizeName ? [...new Set([...names, sizeName])] : names;
-          const needsJoin = hasCrime || fieldsMissingOnLayer(
-            layerFieldInfos.map((f) => ({ name: f.name })),
-            valueFields,
-          );
+          // Materialize whenever any value field is absent on the geometry layer
+          // (Crime fields always; mixed Crime+admin; legacy table-only maps).
+          const needsJoin =
+            hasCrime ||
+            fieldsMissingOnLayer(
+              layerFieldInfos.map((f) => ({ name: f.name })),
+              valueFields,
+            );
           const rendererJson = needsJoin
             ? materializeJoinedBoundaryRenderer({
                 renderer: built.renderer,
                 rows,
-                keyField: levelMatch.nameField,
+                keyField,
                 valueFields,
               })
             : built.renderer;
@@ -1020,17 +1008,155 @@ export const useAppStore = create<AppState>((set, get) => ({
 
         lastLegend = built.legend;
       }
-
       set({
         applied: { ...get().applied, [symLayerGroup]: lastLegend },
         symApplying: false,
         toast: {
           kind: "success",
           message: lastLegend
-            ? `${lastLegend.method} applied to ${symLayerGroup} layers.`
+            ? `${lastLegend.method} applied to ${symLayerGroup} (current level).`
             : "Symbology applied.",
         },
       });
+      map.syncLegendFilter?.(get().applied);
+
+      // Background: style other admin levels without blocking the UI.
+      // Chart apply builds centroids (expensive) — only do current level for chart.
+      // Boundary is cheap (client uniqueValue) so other levels can still update.
+      const pendingAll = (map as unknown as { __pendingSymLayers?: typeof layers }).__pendingSymLayers ?? [];
+      (map as unknown as { __pendingSymLayers?: typeof layers }).__pendingSymLayers = [];
+      const pending =
+        symLayerGroup === "chart"
+          ? [] // skip Upazila/Union chart centroid builds in background
+          : pendingAll;
+      if (pending.length && lastLegend) {
+        void (async () => {
+          for (const layer of pending) {
+            try {
+              const levelMatch =
+                ADMIN_LEVELS.find(
+                  (l) =>
+                    (layer.title || "").trim().toLowerCase() ===
+                    l.layerTitles[symLayerGroup].toLowerCase(),
+                ) ??
+                ADMIN_LEVELS.find((l) => (layer.title || "").toLowerCase().includes(l.id));
+              if (!levelMatch) continue;
+              const adminSchema: FieldInfo[] = hasAdmin
+                ? await schemaForLevel(map, levelMatch, layer)
+                : map.schemaOf(layer);
+              const resolved = symFields
+                .map((id) => {
+                  if (isCrimeField(id)) return { id, name: id, label: labelForField(id) };
+                  const info = resolveField(adminSchema, id);
+                  return info ? { id, name: info.name, label: labelForField(id) } : null;
+                })
+                .filter((x): x is { id: string; name: string; label: string } => Boolean(x));
+              if (!resolved.length) continue;
+              const names = resolved.map((r) => r.name);
+              const aliases = Object.fromEntries(resolved.map((r) => [r.name, r.label]));
+              let sizeName: string | null = null;
+              if (symSizeField) {
+                sizeName = isCrimeField(symSizeField)
+                  ? symSizeField
+                  : resolveField(adminSchema, symSizeField)?.name ?? null;
+              }
+              const where = layer.definitionExpression || "1=1";
+              const keyFieldName = levelMatch.nameField;
+              const crimeNames = crimeFieldIds.slice();
+              if (hasCrime && sizeName && isCrimeField(symSizeField) && !crimeNames.includes(sizeName)) {
+                crimeNames.push(sizeName);
+              }
+              const [adminRows, crimeRows] = await Promise.all([
+                hasAdmin || !hasCrime
+                  ? queryJoinedAttributes({
+                      map,
+                      level: levelMatch,
+                      layer,
+                      where,
+                      unitFilter: crimeFilters.unit,
+                    }).catch(() => [])
+                  : Promise.resolve([]),
+                hasCrime
+                  ? queryJoinedCrimeAttributes({
+                      map,
+                      level: levelMatch,
+                      layer,
+                      fieldNames: crimeNames,
+                      where,
+                      crimeFilters,
+                    }).catch(() => [])
+                  : Promise.resolve([]),
+              ]);
+              const mergeKey = (row: Record<string, unknown>) =>
+                String(attrValue(row, keyFieldName) ?? attrValue(row, "Unit") ?? "")
+                  .trim()
+                  .toLowerCase();
+              const byKey = new Map<string, Record<string, unknown>>();
+              for (const row of adminRows) {
+                const k = mergeKey(row);
+                if (k) byKey.set(k, { ...row });
+              }
+              for (const row of crimeRows) {
+                const k = mergeKey(row);
+                if (!k) continue;
+                byKey.set(k, { ...(byKey.get(k) ?? {}), ...row });
+              }
+              const rows = Array.from(byKey.values());
+              if (!rows.length) continue;
+              const built =
+                symLayerGroup === "chart"
+                  ? buildChartRenderer({
+                      rows,
+                      fields: names,
+                      aliases,
+                      requestedScheme: symScheme,
+                      sizeField: sizeName,
+                      sizeLabel: sizeName ? labelForField(symSizeField) : null,
+                    })
+                  : buildBoundaryRenderer({
+                      rows,
+                      fields: names,
+                      aliases,
+                      requestedScheme: symScheme,
+                    });
+              const layerFieldInfosBg = map.schemaOf(layer);
+              const keyField =
+                resolveFieldName(layerFieldInfosBg, levelMatch.nameField) ??
+                levelMatch.nameField;
+              const valueFields = sizeName ? [...new Set([...names, sizeName])] : names;
+              if (symLayerGroup === "chart") {
+                await map.applyJoinedChartRenderer({
+                  layer,
+                  rendererJson: built.renderer,
+                  rows,
+                  keyField,
+                  valueFields,
+                  sizeField: sizeName,
+                });
+              } else {
+                const needsJoin =
+                  hasCrime ||
+                  fieldsMissingOnLayer(
+                    layerFieldInfosBg.map((f) => ({ name: f.name })),
+                    valueFields,
+                  );
+                const rendererJson = needsJoin
+                  ? materializeJoinedBoundaryRenderer({
+                      renderer: built.renderer,
+                      rows,
+                      keyField,
+                      valueFields,
+                    })
+                  : built.renderer;
+                map.applyRenderer(layer, rendererJson);
+                layer.visible = true;
+              }
+            } catch {
+              /* background — ignore per-level failures */
+            }
+          }
+        })();
+      }
     } catch (err) {
       set({
         symApplying: false,
