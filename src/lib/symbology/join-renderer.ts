@@ -53,8 +53,12 @@ function uniqueValueRenderer(
 }
 
 /**
- * True when every value field is missing from the layer schema
- * (data only available via table join).
+ * True when any value field is missing from the layer schema
+ * (must materialize joined table values onto uniqueValue by admin name).
+ *
+ * Previously used `.every()` which skipped materialization for mixed
+ * Crime + admin selections — classBreaks then referenced Crime fields that
+ * do not exist on the geometry layer → all features default gray.
  */
 export function fieldsMissingOnLayer(
   layerFields: Array<{ name: string }>,
@@ -62,7 +66,7 @@ export function fieldsMissingOnLayer(
 ): boolean {
   if (!valueFields.length) return false;
   const names = new Set(layerFields.map((f) => f.name.toLowerCase()));
-  return valueFields.every((f) => !names.has(f.toLowerCase()));
+  return valueFields.some((f) => !names.has(f.toLowerCase()));
 }
 
 /**
