@@ -938,37 +938,49 @@ export const useAppStore = create<AppState>((set, get) => ({
             : Promise.resolve([] as Array<Record<string, unknown>>),
         ]);
 
-        // Merge by unit / code first (Crime_Data), then admin name (indicators)
-        const mergeKeys = (row: Record<string, unknown>): string[] => {
-          const keys: string[] = [];
-          for (const f of ["unit", "Unit", "custom_unit_code", "Custom_Unit_Code", keyFieldName]) {
-            const v = String(attrValue(row, f) ?? "").trim().toLowerCase();
-            if (v) keys.push(v);
-          }
-          return keys;
-        };
+        // Join rules:
+        //   - Admin indicators → adm* (keyFieldName: adm1_en / adm2_en / …)
+        //   - Crime_Data → Unit only
+        //   - Mixed: start from geometry/admin rows; overlay Crime fields by Unit
+        const unitOf = (row: Record<string, unknown>) =>
+          String(attrValue(row, "unit") ?? attrValue(row, "Unit") ?? "")
+            .trim()
+            .toLowerCase();
+        const admOf = (row: Record<string, unknown>) =>
+          String(attrValue(row, keyFieldName) ?? "")
+            .trim()
+            .toLowerCase();
 
-        const byKey = new Map<string, Record<string, unknown>>();
-        const put = (row: Record<string, unknown>) => {
-          const keys = mergeKeys(row);
-          if (!keys.length) {
-            byKey.set(`_r${byKey.size}`, { ...row });
-            return;
-          }
-          const primary = keys[0]!;
-          const prev = byKey.get(primary);
-          const merged = prev ? { ...prev, ...row } : { ...row };
-          for (const k of keys) byKey.set(k, merged);
-        };
-        for (const row of adminRows) put(row);
-        for (const row of crimeRows) put(row);
-        // Unique rows (same object may be under many keys)
-        const seen = new Set<Record<string, unknown>>();
+        const crimeByUnit = new Map<string, Record<string, unknown>>();
+        for (const row of crimeRows) {
+          const u = unitOf(row);
+          if (u) crimeByUnit.set(u, row);
+        }
+
         let rows: Array<Record<string, unknown>> = [];
-        for (const row of byKey.values()) {
-          if (seen.has(row)) continue;
-          seen.add(row);
-          rows.push(row);
+        if (adminRows.length) {
+          // Spine = admin/geometry rows (keyed by adm*); attach Crime by Unit
+          const byAdm = new Map<string, Record<string, unknown>>();
+          for (const row of adminRows) {
+            const a = admOf(row);
+            const base = a && byAdm.has(a) ? { ...byAdm.get(a)!, ...row } : { ...row };
+            const u = unitOf(base);
+            if (u && crimeByUnit.has(u)) {
+              for (const cf of crimeFieldIds) {
+                if (cf in crimeByUnit.get(u)!) base[cf] = crimeByUnit.get(u)![cf];
+              }
+              // also copy any resolved crime field names
+              for (const [k, v] of Object.entries(crimeByUnit.get(u)!)) {
+                if (crimeNames.includes(k) || crimeFieldIds.includes(k)) base[k] = v;
+              }
+            }
+            if (a) byAdm.set(a, base);
+            else rows.push(base);
+          }
+          rows = [...rows, ...byAdm.values()];
+        } else {
+          // Crime-only: one row per Unit
+          rows = crimeRows.map((r) => ({ ...r }));
         }
 
         if (!rows.length) {
@@ -1011,9 +1023,13 @@ export const useAppStore = create<AppState>((set, get) => ({
               });
 
         const layerFieldInfos = map.schemaOf(layer);
-        // Use the layer's actual field name casing so uniqueValue matches features.
+        // Crime-only → Unit; admin / mixed → administrative name field (adm1_en … adm4_en)
         const keyField =
-          resolveFieldName(layerFieldInfos, levelMatch.nameField) ?? levelMatch.nameField;
+          hasCrime && !hasAdmin
+            ? resolveFieldName(layerFieldInfos, "unit") ??
+              resolveFieldName(layerFieldInfos, "Unit") ??
+              "unit"
+            : resolveFieldName(layerFieldInfos, levelMatch.nameField) ?? levelMatch.nameField;
         const valueFields = sizeName ? [...new Set([...names, sizeName])] : names;
 
         if (symLayerGroup === "chart") {
@@ -1118,21 +1134,36 @@ export const useAppStore = create<AppState>((set, get) => ({
                     }).catch(() => [])
                   : Promise.resolve([]),
               ]);
-              const mergeKey = (row: Record<string, unknown>) =>
-                String(attrValue(row, keyFieldName) ?? attrValue(row, "Unit") ?? "")
+              const unitOf = (row: Record<string, unknown>) =>
+                String(attrValue(row, "unit") ?? attrValue(row, "Unit") ?? "")
                   .trim()
                   .toLowerCase();
-              const byKey = new Map<string, Record<string, unknown>>();
-              for (const row of adminRows) {
-                const k = mergeKey(row);
-                if (k) byKey.set(k, { ...row });
-              }
+              const admOf = (row: Record<string, unknown>) =>
+                String(attrValue(row, keyFieldName) ?? "")
+                  .trim()
+                  .toLowerCase();
+              const crimeByUnit = new Map<string, Record<string, unknown>>();
               for (const row of crimeRows) {
-                const k = mergeKey(row);
-                if (!k) continue;
-                byKey.set(k, { ...(byKey.get(k) ?? {}), ...row });
+                const u = unitOf(row);
+                if (u) crimeByUnit.set(u, row);
               }
-              const rows = Array.from(byKey.values());
+              let rows: Array<Record<string, unknown>> = [];
+              if (adminRows.length) {
+                const byAdm = new Map<string, Record<string, unknown>>();
+                for (const row of adminRows) {
+                  const a = admOf(row);
+                  const base = a && byAdm.has(a) ? { ...byAdm.get(a)!, ...row } : { ...row };
+                  const u = unitOf(base);
+                  if (u && crimeByUnit.has(u)) {
+                    Object.assign(base, crimeByUnit.get(u)!);
+                  }
+                  if (a) byAdm.set(a, base);
+                  else rows.push(base);
+                }
+                rows = [...rows, ...byAdm.values()];
+              } else {
+                rows = crimeRows.map((r) => ({ ...r }));
+              }
               if (!rows.length) continue;
               const built =
                 symLayerGroup === "chart"
@@ -1152,8 +1183,12 @@ export const useAppStore = create<AppState>((set, get) => ({
                     });
               const layerFieldInfosBg = map.schemaOf(layer);
               const keyField =
-                resolveFieldName(layerFieldInfosBg, levelMatch.nameField) ??
-                levelMatch.nameField;
+                hasCrime && !hasAdmin
+                  ? resolveFieldName(layerFieldInfosBg, "unit") ??
+                    resolveFieldName(layerFieldInfosBg, "Unit") ??
+                    "unit"
+                  : resolveFieldName(layerFieldInfosBg, levelMatch.nameField) ??
+                    levelMatch.nameField;
               const valueFields = sizeName ? [...new Set([...names, sizeName])] : names;
               if (symLayerGroup === "chart") {
                 await map.applyJoinedChartRenderer({
