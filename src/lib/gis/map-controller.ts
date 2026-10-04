@@ -1656,10 +1656,28 @@ export class MapController {
       return total;
     };
 
-    const cache = await this.ensureCentroidCache(layer, keyField);
+    let cache = await this.ensureCentroidCache(layer, keyField);
+    if (!cache.size) {
+      // Fallback: use boundary layer of the same admin level for centroids
+      const title = (layer.title || "").toLowerCase().replace(/\s*chart\s*/g, " boundary ").trim();
+      const boundary =
+        this.featureLayers().find((l) => {
+          const t = (l.title || "").toLowerCase();
+          return t.includes("boundary") && (
+            (layer.title || "").toLowerCase().includes("division") && t.includes("division") ||
+            (layer.title || "").toLowerCase().includes("district") && t.includes("district") ||
+            (layer.title || "").toLowerCase().includes("upazila") && t.includes("upazila") ||
+            (layer.title || "").toLowerCase().includes("union") && t.includes("union")
+          );
+        }) ?? null;
+      if (boundary) {
+        this.centroidCache.delete(boundary.id);
+        cache = await this.ensureCentroidCache(boundary, keyField);
+      }
+    }
     if (!cache.size) {
       throw new Error(
-        `No centroids for "${layer.title || layer.id}". Chart layer returned no geometry.`,
+        `No centroids for "${layer.title || layer.id}". Chart/Boundary returned no geometry.`,
       );
     }
     const oidField = layer.objectIdField || "OBJECTID";
@@ -1878,7 +1896,8 @@ export class MapController {
       maxScale?: number;
       visible?: boolean;
       definitionExpression?: string;
-    };
+    } | null = null;
+
     try {
       client = new FeatureLayer({
         source: sourceGraphics,
@@ -1896,36 +1915,90 @@ export class MapController {
         maxScale,
         visible: true,
         definitionExpression: "1=1",
-      }) as typeof client;
+      }) as NonNullable<typeof client>;
     } catch (err) {
-      throw new Error(
-        `Chart FeatureLayer create failed (${sourceGraphics.length} pts): ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
+      // FeatureLayer + pieChart can fail on some builds — fall back to GraphicsLayer
+      console.warn("[chart] FeatureLayer failed, using GraphicsLayer", err);
+      client = null;
+    }
+
+    if (!client) {
+      try {
+        const GraphicsLayerMod = await import("@arcgis/core/layers/GraphicsLayer.js");
+        const GraphicsLayer = (GraphicsLayerMod as { default: new (p: unknown) => EsriLayer }).default;
+        const GraphicMod = await import("@arcgis/core/Graphic.js");
+        const Graphic = (GraphicMod as { default: new (p: unknown) => unknown }).default;
+        const SimpleMarkerSymbolMod = await import(
+          "@arcgis/core/symbols/SimpleMarkerSymbol.js"
+        );
+        const SimpleMarkerSymbol = (
+          SimpleMarkerSymbolMod as { default: new (p: unknown) => unknown }
+        ).default;
+
+        const maxS = Math.max(...sizeValues, 1);
+        const glGraphics = (
+          graphics as Array<{ geometry?: unknown; attributes?: Record<string, unknown> }>
+        ).map((g) => {
+          const sz = Number(g.attributes?.__chart_size__ ?? 1);
+          const size = 8 + (sz / maxS) * 28;
+          return new Graphic({
+            geometry: g.geometry,
+            attributes: g.attributes,
+            symbol: new SimpleMarkerSymbol({
+              style: "circle",
+              color: [37, 99, 235, 200],
+              size: Math.min(40, Math.max(8, size)),
+              outline: { color: [255, 255, 255, 220], width: 1 },
+            }),
+          });
+        });
+        client = new GraphicsLayer({
+          title: `${layer.title || "Chart"} (data)`,
+          listMode: "hide",
+          visible: true,
+        }) as typeof client;
+        (client as { addMany?: (g: unknown[]) => void }).addMany?.(glGraphics);
+      } catch (err) {
+        throw new Error(
+          `Chart layer create failed (${graphics.length} pts): ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
     }
 
     try {
-      client.minScale = minScale;
-      client.maxScale = maxScale;
-      client.visible = true;
+      if (client) {
+        client.minScale = minScale;
+        client.maxScale = maxScale;
+        client.visible = true;
+      }
     } catch {
       /* ignore */
     }
 
     const originalVisible = layer.visible;
-    layer.visible = false;
+    // Keep original chart layer; client sits on top (avoids blank map if client fails later)
+    try {
+      layer.visible = false;
+    } catch {
+      /* ignore */
+    }
 
     try {
       (this.webmap.layers as { add?: (l: unknown) => void }).add?.(client);
     } catch (err) {
-      layer.visible = originalVisible;
+      try {
+        layer.visible = originalVisible;
+      } catch {
+        /* ignore */
+      }
       throw new Error(
         `Chart layer add failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
     this.joinedChartLayers.set(layer.id, {
-      layer: client,
+      layer: client as EsriLayer,
       originalId: layer.id,
       originalVisible,
     });
