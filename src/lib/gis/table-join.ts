@@ -705,26 +705,57 @@ export async function queryJoinedCrimeAttributes(options: {
     return next;
   });
 
-  // One row per admin name (sum if duplicates)
-  const byAdmin = new Map<string, Record<string, unknown>>();
-  for (const row of merged) {
-    const name = normalizePlaceName(attrGet(row, options.level.nameField));
-    if (!name) {
-      byAdmin.set(`_oid_${byAdmin.size}`, row);
-      continue;
+  // Keep one row per unit when geometry has unit / custom_unit_code (Division = 16
+  // unit polygons). Collapsing to adm1_en alone breaks Chart join (crime is by unit).
+  const hasUnitLevel = merged.some(
+    (r) =>
+      String(attrGet(r, "unit") ?? attrGet(r, "Unit") ?? "").trim() ||
+      String(attrGet(r, "custom_unit_code") ?? attrGet(r, "Custom_Unit_Code") ?? "").trim(),
+  );
+  if (hasUnitLevel) {
+    const byUnit = new Map<string, Record<string, unknown>>();
+    for (const row of merged) {
+      const code = String(
+        attrGet(row, "custom_unit_code") ?? attrGet(row, "Custom_Unit_Code") ?? "",
+      )
+        .trim()
+        .toLowerCase();
+      const unit = normalizePlaceName(attrGet(row, "unit") ?? attrGet(row, "Unit"));
+      const key = code || unit || normalizePlaceName(attrGet(row, options.level.nameField)) || `_oid_${byUnit.size}`;
+      const existing = byUnit.get(key);
+      if (!existing) {
+        byUnit.set(key, { ...row });
+        continue;
+      }
+      for (const fname of options.fieldNames) {
+        const a = Number(attrGet(existing, fname)) || 0;
+        const b = Number(attrGet(row, fname)) || 0;
+        existing[fname] = a + b;
+      }
     }
-    const existing = byAdmin.get(name);
-    if (!existing) {
-      byAdmin.set(name, { ...row });
-      continue;
+    merged = Array.from(byUnit.values());
+  } else {
+    // One row per admin name (sum if duplicates)
+    const byAdmin = new Map<string, Record<string, unknown>>();
+    for (const row of merged) {
+      const name = normalizePlaceName(attrGet(row, options.level.nameField));
+      if (!name) {
+        byAdmin.set(`_oid_${byAdmin.size}`, row);
+        continue;
+      }
+      const existing = byAdmin.get(name);
+      if (!existing) {
+        byAdmin.set(name, { ...row });
+        continue;
+      }
+      for (const fname of options.fieldNames) {
+        const a = Number(attrGet(existing, fname)) || 0;
+        const b = Number(attrGet(row, fname)) || 0;
+        existing[fname] = a + b;
+      }
     }
-    for (const fname of options.fieldNames) {
-      const a = Number(attrGet(existing, fname)) || 0;
-      const b = Number(attrGet(row, fname)) || 0;
-      existing[fname] = a + b;
-    }
+    merged = Array.from(byAdmin.values());
   }
-  merged = Array.from(byAdmin.values());
 
   if (options.crimeFilters?.unit) {
     const u = options.crimeFilters.unit.trim().toLowerCase();
