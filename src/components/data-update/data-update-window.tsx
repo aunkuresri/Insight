@@ -7,6 +7,7 @@ import {
   type IndicatorGroup,
 } from "@/config/indicators";
 import {
+  CATALOG_CHANGED_EVENT,
   loadIndicatorCatalog,
   saveIndicatorCatalog,
 } from "@/lib/indicator-catalog";
@@ -36,33 +37,9 @@ function formatUnknownError(err: unknown): string {
   return "Update failed. Check the CSV headers, field selection, and that the feature service allows editing.";
 }
 
-function loadIndicatorCatalog(): IndicatorGroup[] {
-  try {
-    const raw = localStorage.getItem(CATALOG_KEY);
-    if (!raw) return INDICATOR_GROUPS.map((g) => ({ ...g, fields: [...g.fields] }));
-    const parsed = JSON.parse(raw) as IndicatorGroup[];
-    if (!Array.isArray(parsed) || !parsed.length) {
-      return INDICATOR_GROUPS.map((g) => ({ ...g, fields: [...g.fields] }));
-    }
-    return parsed;
-  } catch {
-    return INDICATOR_GROUPS.map((g) => ({ ...g, fields: [...g.fields] }));
-  }
-}
-
-function saveIndicatorCatalog(groups: IndicatorGroup[]) {
-  try {
-    localStorage.setItem(CATALOG_KEY, JSON.stringify(groups));
-  } catch {
-    /* ignore */
-  }
-  try {
-    INDICATOR_GROUPS.length = 0;
-    for (const g of groups) INDICATOR_GROUPS.push(g);
-  } catch {
-    /* may be frozen */
-  }
-}
+// Catalog load/save: use shared helpers from @/lib/indicator-catalog only.
+// Do NOT redefine local load/save — that shadowed the imports, broke CATALOG_KEY,
+// and caused deleted fields to reappear after refresh.
 
 const SYSTEM_FIELD_RE =
   /^(objectid|fid|globalid|shape|shape_|created_|edited_|last_edited|creationdate|creator|editor|editdate)/i;
