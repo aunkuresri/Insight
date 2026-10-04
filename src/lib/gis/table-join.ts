@@ -1,15 +1,14 @@
 /**
  * Hosted table access + join helpers.
  *
- * Admin indicators (Incident, Demography, Socio-Economic, POI) live on the
- * geometry layer attribute tables (Division → Union). When no separate admin
- * hosted table is present, queryJoinedAttributes / schemaForLevel use layer
- * fields directly.
+ * Join rules (explicit):
+ *   1) Crime_Data hosted table → join on Unit field ONLY.
+ *   2) All other indicators → administrative name fields on the geometry layer:
+ *        Division: adm1_en | District: adm2_en | Upazila: adm3_en | Union: adm4_en
+ *   3) Mixed Crime + other indicators → Crime values still join on Unit only;
+ *      other indicator values come from adm* attributes (no Crime join on adm*).
  *
- * Crime_Data remains a hosted table, aggregated by Unit / Custom_Unit_Code.
- * When year/month / dateFilter are set, only matching rows are summed;
- * otherwise all periods are aggregated. Join to geometry prefers
- * Custom_Unit_Code (names differ: DMP vs Dhaka City Corp).
+ * Crime_Data is aggregated by Unit (and year/month / dateFilter when set).
  */
 
 import {
@@ -655,44 +654,27 @@ export async function queryJoinedCrimeAttributes(options: {
     num: 50_000,
   });
 
+  // Crime_Data → geometry join on Unit field ONLY (per product rule).
   let merged = layerFeatures.map((f) => {
     const attrs = { ...(f.attributes ?? {}) };
-    const featCode = String(attrGet(attrs, "custom_unit_code") ?? attrGet(attrs, "Custom_Unit_Code") ?? "").trim();
     const featUnit = String(attrGet(attrs, "unit") ?? attrGet(attrs, "Unit") ?? "").trim();
     const adminNameRaw = String(attrGet(attrs, options.level.nameField) ?? "").trim();
-    const adminName = normalizePlaceName(adminNameRaw);
 
     let hit: Record<string, unknown> | null = null;
-
-    // 1) Direct Custom_Unit_Code on the geometry feature
-    if (featCode) {
-      hit = byCode.get(featCode.toLowerCase()) ?? null;
-    }
-    // 2) Roll up by Custom_Unit_Code via admin table (Division.csv → codes for this adm name)
-    if (!hit && (adminName || adminNameRaw)) {
-      const codes = [
-        ...(codesByAdminName.get(adminName) ?? []),
-        ...(codesByAdminName.get(adminNameRaw.toLowerCase()) ?? []),
-      ];
-      const uniq = Array.from(new Set(codes));
-      if (uniq.length) hit = sumCrimeForCodes(uniq);
-    }
-    // 3) Direct Unit on geometry
-    if (!hit && featUnit) {
+    if (featUnit) {
       hit =
         byUnitName.get(featUnit.toLowerCase()) ||
         byUnitName.get(normalizePlaceName(featUnit)) ||
         null;
     }
-    // 4) Roll up by Unit name via admin table (fallback only)
-    if (!hit && adminName) {
-      const units = unitsByAdminName.get(adminName) ?? [];
-      if (units.length) hit = sumCrimeForUnits(units);
-    }
 
     const next: Record<string, unknown> = { ...attrs };
-    if (adminName && !attrGet(next, options.level.nameField)) {
-      next[options.level.nameField] = attrGet(attrs, options.level.nameField);
+    if (adminNameRaw && !attrGet(next, options.level.nameField)) {
+      next[options.level.nameField] = adminNameRaw;
+    }
+    if (featUnit) {
+      next["unit"] = featUnit;
+      next["Unit"] = featUnit;
     }
     for (const name of options.fieldNames) {
       if (hit) {
