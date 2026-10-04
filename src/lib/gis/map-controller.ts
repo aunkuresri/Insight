@@ -406,14 +406,21 @@ export class MapController {
       this.originalRenderers.set(layer.id, layer.renderer);
       this.originalPopupTemplates.set(layer.id, layer.popupTemplate ?? null);
 
+      // Always request attributes for symbology; keep layers visible after TanStack/SSR reloads
+      try {
+        layer.outFields = ["*"];
+      } catch {
+        /* ignore */
+      }
       if (isChartLayer(layer)) {
         layer.popupEnabled = false;
+        // Chart layers start hidden until Smart Symbology Apply (optional)
         continue;
       }
-
       layer.popupEnabled = true;
-      if (!layer.outFields || (Array.isArray(layer.outFields) && layer.outFields.length === 0)) {
-        layer.outFields = ["*"];
+      layer.visible = true;
+      if (layer.definitionExpression === "1=0") {
+        layer.definitionExpression = "1=1";
       }
     }
 
@@ -1761,7 +1768,14 @@ export class MapController {
       maxScale = levelMatch.maxScale;
     }
 
-    const renderer = this.modules.jsonUtils.fromJSON(rendererJson);
+    let renderer: unknown;
+    try {
+      renderer = this.modules.jsonUtils.fromJSON(rendererJson);
+    } catch (err) {
+      throw new Error(
+        `Chart renderer fromJSON failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
 
     // Prefer geometry SR; fall back to map view SR so points are not dropped.
     let spatialReference = sampleGeom?.spatialReference as unknown;
@@ -1776,31 +1790,53 @@ export class MapController {
       spatialReference = { wkid: 4326 };
     }
 
-    const client = new FeatureLayer({
-      source: graphics,
-      objectIdField: oidField,
-      fields,
-      geometryType: "point",
-      spatialReference,
-      renderer,
-      title: `${layer.title || "Chart"} (data)`,
-      listMode: "hide",
-      popupEnabled: true,
-      outFields: ["*"],
-      opacity: layer.opacity ?? 1,
-      minScale,
-      maxScale,
-      visible: true,
-      // Inherit admin filter only (name field). Unit= is applied later via applyFilters
-      // using adm*_en on these client features — do not copy a Unit= expression that
-      // would hide all points when Unit attributes were missing from the old cache.
-      definitionExpression: "1=1",
-    }) as EsriLayer & {
+    // Build proper Graphic instances (plain objects can fail silently on some builds)
+    let sourceGraphics: unknown[] = graphics;
+    try {
+      const GraphicMod = await import("@arcgis/core/Graphic.js");
+      const Graphic = (GraphicMod as { default: new (p: unknown) => unknown }).default;
+      sourceGraphics = (graphics as Array<{ geometry?: unknown; attributes?: unknown }>).map(
+        (g) =>
+          new Graphic({
+            geometry: g.geometry,
+            attributes: g.attributes,
+          }),
+      );
+    } catch {
+      sourceGraphics = graphics;
+    }
+
+    let client: EsriLayer & {
       minScale?: number;
       maxScale?: number;
       visible?: boolean;
       definitionExpression?: string;
     };
+    try {
+      client = new FeatureLayer({
+        source: sourceGraphics,
+        objectIdField: oidField,
+        fields,
+        geometryType: "point",
+        spatialReference,
+        renderer,
+        title: `${layer.title || "Chart"} (data)`,
+        listMode: "hide",
+        popupEnabled: true,
+        outFields: ["*"],
+        opacity: layer.opacity ?? 1,
+        minScale,
+        maxScale,
+        visible: true,
+        definitionExpression: "1=1",
+      }) as typeof client;
+    } catch (err) {
+      throw new Error(
+        `Chart FeatureLayer create failed (${sourceGraphics.length} pts): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
 
     try {
       client.minScale = minScale;
@@ -1813,7 +1849,14 @@ export class MapController {
     const originalVisible = layer.visible;
     layer.visible = false;
 
-    (this.webmap.layers as { add?: (l: unknown) => void }).add?.(client);
+    try {
+      (this.webmap.layers as { add?: (l: unknown) => void }).add?.(client);
+    } catch (err) {
+      layer.visible = originalVisible;
+      throw new Error(
+        `Chart layer add failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
     this.joinedChartLayers.set(layer.id, {
       layer: client,
       originalId: layer.id,
@@ -1823,24 +1866,16 @@ export class MapController {
     if (!this.originalRenderers.has(layer.id)) {
       this.originalRenderers.set(layer.id, layer.renderer ?? null);
     }
-
-    // Re-apply current filters so chart points respect Division/Unit selection
-    // using name-field expressions (client features carry adm* / Unit).
-    if (this.lastFilters) {
-      try {
-        await this.applyFilters(this.lastFilters, this.lastUnit);
-      } catch {
-        /* optional — filters applied on next user change */
-      }
-    }
+    // Keep definitionExpression = 1=1 on first paint so pies are visible.
+    // Subsequent user filter changes update client layers via applyFilters.
   }
 
 
 
   /**
-   * Apply boundary symbology via a client-side FeatureLayer with baked attributes.
-   * Service classBreaks/uniqueValue often draw gray when outFields are limited or
-   * joined Crime fields are missing on the geometry layer — baking values fixes that.
+   * Apply boundary symbology on the SERVICE layer (never hide it).
+   * Builds uniqueValue by admin name from joined rows so Crime + admin fields color.
+   * Client polygon FeatureLayers were hiding the web map and often failed to draw.
    */
   async applyJoinedBoundaryRenderer(options: {
     layer: EsriLayer;
@@ -1851,118 +1886,8 @@ export class MapController {
   }): Promise<void> {
     if (!this.modules || !this.webmap) return;
     const { layer, rows, keyField, valueFields } = options;
-    const rendererJson = JSON.parse(JSON.stringify(options.rendererJson)) as EsriRenderer;
 
-    const attrNum = (row: Record<string, unknown> | undefined, field: string): number => {
-      if (!row || !field) return 0;
-      if (field in row) {
-        const n = Number(row[field]);
-        return Number.isFinite(n) ? n : 0;
-      }
-      const lower = field.toLowerCase();
-      for (const [k, v] of Object.entries(row)) {
-        if (k.toLowerCase() === lower) {
-          const n = Number(v);
-          return Number.isFinite(n) ? n : 0;
-        }
-      }
-      return 0;
-    };
-
-    // Index joined rows by admin name + unit + code
-    const byKey = new Map<string, Record<string, unknown>>();
-    const addKey = (k: string, row: Record<string, unknown>) => {
-      const nk = this.normPlace(k);
-      if (!nk) return;
-      const prev = byKey.get(nk);
-      if (!prev) {
-        byKey.set(nk, { ...row });
-        return;
-      }
-      const merged = { ...prev };
-      for (const vf of valueFields) {
-        const a = attrNum(prev, vf);
-        const b = attrNum(row, vf);
-        // Prefer non-zero; sum when both present (multi-unit rollup)
-        if (a && b) merged[vf] = a + b;
-        else merged[vf] = b || a;
-      }
-      byKey.set(nk, merged);
-    };
-    for (const row of rows) {
-      for (const alt of [keyField, "adm1_en", "adm2_en", "adm3_en", "adm4_en", "unit", "custom_unit_code"]) {
-        for (const [k, v] of Object.entries(row)) {
-          if (k.toLowerCase() === alt.toLowerCase() && v != null && String(v).trim()) {
-            addKey(String(v), row);
-          }
-        }
-      }
-    }
-
-    const oidField = layer.objectIdField || "OBJECTID";
-    let features: EsriFeature[] = [];
-    try {
-      features = await this.queryAttributes(layer, {
-        where: "1=1",
-        outFields: ["*"],
-        returnGeometry: true,
-        num: 50_000,
-      });
-    } catch (err) {
-      throw new Error(
-        `Boundary geometry query failed for "${layer.title || layer.id}": ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-    }
-    if (!features.length) {
-      throw new Error(
-        `No boundary features returned for "${layer.title || layer.id}". Check layer visibility and filters.`,
-      );
-    }
-
-    const graphics: unknown[] = [];
-    let oid = 1;
-    for (const f of features) {
-      if (!f.geometry) continue;
-      const attrs = { ...(f.attributes ?? {}) };
-      let name = "";
-      for (const [k, v] of Object.entries(attrs)) {
-        if (k.toLowerCase() === keyField.toLowerCase()) {
-          name = String(v ?? "").trim();
-          break;
-        }
-      }
-      const unit = String(
-        attrs["unit"] ?? attrs["Unit"] ?? attrs["UNIT"] ?? "",
-      ).trim();
-      const code = String(
-        attrs["custom_unit_code"] ?? attrs["Custom_Unit_Code"] ?? "",
-      ).trim();
-      const hit =
-        byKey.get(this.normPlace(name)) ||
-        byKey.get(this.normPlace(unit)) ||
-        byKey.get(this.normPlace(code)) ||
-        undefined;
-
-      const merged: Record<string, unknown> = { ...attrs, [oidField]: oid++ };
-      if (name) merged[keyField] = name;
-      for (const vf of valueFields) {
-        // Prefer joined value; fall back to geometry attribute
-        const joined = hit ? attrNum(hit, vf) : 0;
-        const onFeat = attrNum(attrs, vf);
-        merged[vf] = joined || onFeat;
-      }
-      graphics.push({ geometry: f.geometry, attributes: merged });
-    }
-
-    if (!graphics.length) {
-      throw new Error(
-        `No boundary graphics could be built for "${layer.title || layer.id}".`,
-      );
-    }
-
-    // Remove previous client boundary layer for this source
+    // Restore any previous client boundary layer and show the service layer again
     const prev = this.joinedBoundaryLayers.get(layer.id);
     if (prev) {
       try {
@@ -1972,105 +1897,62 @@ export class MapController {
       }
       this.joinedBoundaryLayers.delete(layer.id);
     }
-
-    const FeatureLayerMod = await import("@arcgis/core/layers/FeatureLayer.js");
-    const FeatureLayer = (FeatureLayerMod as { default: new (p: unknown) => EsriLayer }).default;
-
-    const fields: Array<{ name: string; type: string; alias?: string }> = [
-      { name: oidField, type: "oid" },
-      { name: keyField, type: "string" },
-      { name: "unit", type: "string" },
-      { name: "custom_unit_code", type: "string" },
-      { name: "adm1_en", type: "string" },
-      { name: "adm2_en", type: "string" },
-      { name: "adm3_en", type: "string" },
-      { name: "adm4_en", type: "string" },
-    ];
-    for (const vf of valueFields) {
-      if (!fields.some((f) => f.name.toLowerCase() === vf.toLowerCase())) {
-        fields.push({ name: vf, type: "double", alias: vf });
-      }
-    }
-
-    const sampleGeom = (graphics[0] as { geometry?: { spatialReference?: unknown; type?: string } })
-      ?.geometry;
-    let spatialReference = sampleGeom?.spatialReference as unknown;
-    if (!spatialReference && this.view) {
-      try {
-        spatialReference = (this.view as { spatialReference?: unknown }).spatialReference;
-      } catch {
-        spatialReference = undefined;
-      }
-    }
-    if (!spatialReference) spatialReference = { wkid: 4326 };
-
-    const titleLower = (layer.title || "").trim().toLowerCase();
-    const levelMatch = ADMIN_LEVELS.find(
-      (l) =>
-        l.layerTitles.boundary.toLowerCase() === titleLower ||
-        l.layerTitles.chart.toLowerCase() === titleLower ||
-        (layer.title || "").toLowerCase().includes(l.id),
-    );
-    let minScale = Number(layer.minScale);
-    let maxScale = Number(layer.maxScale);
-    if (!Number.isFinite(minScale) || minScale < 0) minScale = 0;
-    if (!Number.isFinite(maxScale) || maxScale < 0) maxScale = 0;
-    if (minScale === 0 && maxScale === 0 && levelMatch) {
-      minScale = levelMatch.minScale;
-      maxScale = levelMatch.maxScale;
-    }
-
-    // Prefer classBreaks / uniqueValue as-is (fields are baked on client features)
-    const renderer = this.modules.jsonUtils.fromJSON(rendererJson);
-    const client = new FeatureLayer({
-      source: graphics,
-      objectIdField: oidField,
-      fields,
-      geometryType: "polygon",
-      spatialReference,
-      renderer,
-      title: `${layer.title || "Boundary"} (data)`,
-      listMode: "hide",
-      popupEnabled: true,
-      outFields: ["*"],
-      opacity: layer.opacity ?? 1,
-      minScale,
-      maxScale,
-      visible: true,
-      definitionExpression: "1=1",
-    }) as EsriLayer & { minScale?: number; maxScale?: number; visible?: boolean };
+    layer.visible = true;
 
     try {
-      client.minScale = minScale;
-      client.maxScale = maxScale;
-      client.visible = true;
+      layer.outFields = ["*"];
     } catch {
       /* ignore */
     }
-
-    const originalVisible = layer.visible;
-    layer.visible = false;
-
-    (this.webmap.layers as { add?: (l: unknown) => void }).add?.(client);
-    this.joinedBoundaryLayers.set(layer.id, {
-      layer: client,
-      originalId: layer.id,
-      originalVisible,
-    });
 
     if (!this.originalRenderers.has(layer.id)) {
       this.originalRenderers.set(layer.id, layer.renderer ?? null);
     }
 
-    // Apply current filters to client layer (name / unit clauses)
-    if (this.lastFilters) {
-      try {
-        await this.applyFilters(this.lastFilters, this.lastUnit);
-      } catch {
-        /* optional */
-      }
+    // Prefer classBreaks on the service layer when fields exist; otherwise
+    // materialize to uniqueValue by admin name (Crime / joined indicators).
+    const schemaNames = new Set(
+      (layer.fields ?? []).map((f) => String(f.name || "").toLowerCase()),
+    );
+    const fieldsOnLayer =
+      valueFields.length > 0 &&
+      valueFields.every((f) => schemaNames.has(String(f).toLowerCase()));
+
+    let toApply: EsriRenderer = options.rendererJson;
+    if (!fieldsOnLayer) {
+      const { materializeJoinedBoundaryRenderer } = await import(
+        "@/lib/symbology/join-renderer"
+      );
+      toApply = materializeJoinedBoundaryRenderer({
+        renderer: options.rendererJson,
+        rows,
+        keyField,
+        valueFields,
+      });
+    }
+
+    try {
+      layer.renderer = this.modules.jsonUtils.fromJSON(toApply);
+    } catch (err) {
+      throw new Error(
+        `Boundary renderer apply failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    layer.visible = true;
+    layer.popupEnabled = true;
+    try {
+      (layer as { refresh?: () => void }).refresh?.();
+    } catch {
+      /* optional */
+    }
+
+    // Ensure coarser/finer layers are not stuck at 1=0 from a prior filter pass
+    if (layer.definitionExpression === "1=0") {
+      layer.definitionExpression = "1=1";
     }
   }
+
 
   applyRenderer(layer: EsriLayer, rendererJson: EsriRenderer): void {
     if (!this.modules) return;
