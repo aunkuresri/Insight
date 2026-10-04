@@ -1419,13 +1419,21 @@ export class MapController {
     >();
     for (const f of withGeom) {
       const attrs = { ...(f.attributes ?? {}) };
-      let name = "";
+      let adminName = "";
       for (const [k, v] of Object.entries(attrs)) {
         if (k.toLowerCase() === keyField.toLowerCase()) {
-          name = String(v ?? "").trim();
+          adminName = String(v ?? "").trim();
           break;
         }
       }
+      // Crime_Data joins on unit / custom_unit_code. Division layer has 16 unit
+      // rows — one centroid per unit (not one per adm1_en) so pies match crime.
+      const unit = String(attrs["unit"] ?? attrs["Unit"] ?? attrs["UNIT"] ?? "").trim();
+      const code = String(
+        attrs["custom_unit_code"] ?? attrs["Custom_Unit_Code"] ?? "",
+      ).trim();
+      // Primary label for display = unit when present, else admin name field
+      const name = unit || adminName;
       if (!name) continue;
       let geom: unknown = pickGeom(f as Feat);
       if (!geom) continue;
@@ -1438,9 +1446,18 @@ export class MapController {
           /* keep */
         }
       }
-      const nk = this.normPlace(name);
-      if (!cache.has(nk)) {
-        cache.set(nk, { geometry: geom, attrs, name });
+      // Index by unit, code, and admin name so chart matching finds a hit
+      const keys = new Set<string>();
+      if (unit) keys.add(this.normPlace(unit));
+      if (code) keys.add(this.normPlace(code));
+      if (adminName) keys.add(this.normPlace(adminName));
+      keys.add(this.normPlace(name));
+      for (const nk of keys) {
+        if (!nk) continue;
+        // Prefer first geometry for each key (unit-level is unique)
+        if (!cache.has(nk)) {
+          cache.set(nk, { geometry: geom, attrs, name });
+        }
       }
     }
 
@@ -1562,6 +1579,8 @@ export class MapController {
   }): Promise<void> {
     if (!this.modules || !this.webmap) return;
     const { layer, rows, keyField, valueFields, sizeField } = options;
+    // Drop stale cache (older builds keyed only by adm1_en — missed unit-level crime)
+    this.centroidCache.delete(layer.id);
     // Clone renderer so we can rewrite size visual variable safely
     const rendererJson = JSON.parse(JSON.stringify(options.rendererJson)) as EsriRenderer;
 
@@ -1638,36 +1657,60 @@ export class MapController {
     };
 
     const cache = await this.ensureCentroidCache(layer, keyField);
+    if (!cache.size) {
+      throw new Error(
+        `No centroids for "${layer.title || layer.id}". Chart layer returned no geometry.`,
+      );
+    }
     const oidField = layer.objectIdField || "OBJECTID";
+
+    // Deduplicate cache entries that share the same geometry (indexed under multiple keys)
+    const seenGeom = new Set<string>();
+    const uniqueEntries: Array<{ geometry: unknown; attrs: Record<string, unknown>; name: string }> = [];
+    for (const entry of cache.values()) {
+      const unit = String(entry.attrs["unit"] ?? entry.attrs["Unit"] ?? "").trim();
+      const code = String(
+        entry.attrs["custom_unit_code"] ?? entry.attrs["Custom_Unit_Code"] ?? "",
+      ).trim();
+      const dedupeKey = this.normPlace(unit || code || entry.name);
+      if (!dedupeKey || seenGeom.has(dedupeKey)) continue;
+      seenGeom.add(dedupeKey);
+      uniqueEntries.push(entry);
+    }
 
     const graphics: unknown[] = [];
     const sizeValues: number[] = [];
     let oid = 1;
-    for (const { geometry, attrs, name } of cache.values()) {
+    for (const { geometry, attrs, name } of uniqueEntries) {
       const unit = String(attrs["unit"] ?? attrs["Unit"] ?? "").trim();
       const code = String(attrs["custom_unit_code"] ?? attrs["Custom_Unit_Code"] ?? "").trim();
       const hit =
-        byKey.get(this.normPlace(name)) ||
         byKey.get(this.normPlace(unit)) ||
-        byKey.get(this.normPlace(code));
+        byKey.get(this.normPlace(code)) ||
+        byKey.get(this.normPlace(name)) ||
+        byKey.get(this.normPlace(String(attrs[keyField] ?? "")));
       const merged: Record<string, unknown> = { ...attrs, [oidField]: oid++ };
       for (const vf of valueFields) {
-        // Prefer joined row; fall back to attrs already on the feature
         const j = attrNum(hit, vf);
         const a = attrNum(attrs, vf);
         merged[vf] = j || a;
       }
+      if (unit) merged["unit"] = unit;
+      if (code) merged["custom_unit_code"] = code;
       merged[keyField] = name;
 
-      // Baked numeric size — reliable for pieChart size visual variable on client layers
       const chartSize = sizeOf(hit) || sizeOf(merged);
-      merged.__chart_size__ = chartSize;
+      merged.__chart_size__ = chartSize > 0 ? chartSize : 1;
 
-      // Skip empty pies (no slice data and no size)
+      // Always draw a pie when we have a centroid — zero values still show empty/thin slices
+      // so the user sees chart positions (avoids "apply failed" with empty graphics).
       const hasSlice = valueFields.some((vf) => Number(merged[vf]) > 0);
-      if (!hasSlice && chartSize <= 0) continue;
+      if (!hasSlice) {
+        // Force a tiny value so pieChart renderer does not drop the feature
+        if (valueFields.length) merged[valueFields[0]!] = 0.0001;
+      }
 
-      sizeValues.push(chartSize > 0 ? chartSize : 1);
+      sizeValues.push(Number(merged.__chart_size__) || 1);
       graphics.push({
         geometry,
         attributes: merged,
@@ -1676,9 +1719,9 @@ export class MapController {
 
     if (!graphics.length) {
       throw new Error(
-        `No chart features could be built for "${layer.title || layer.id}" ` +
-          `(centroids=${cache.size}, joinedKeys=${byKey.size}, fields=${valueFields.join(",")}). ` +
-          `Check joins, filters, and that indicator values are non-zero.`,
+        `No chart features for "${layer.title || layer.id}" ` +
+          `(centroids=${cache.size}, units=${uniqueEntries.length}, joinedKeys=${byKey.size}, ` +
+          `fields=${valueFields.join(",") || "none"}, rows=${rows.length}).`,
       );
     }
 
@@ -1772,9 +1815,33 @@ export class MapController {
     try {
       renderer = this.modules.jsonUtils.fromJSON(rendererJson);
     } catch (err) {
-      throw new Error(
-        `Chart renderer fromJSON failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      // Fallback: simple marker sized by __chart_size__ so Apply still succeeds
+      try {
+        renderer = this.modules.jsonUtils.fromJSON({
+          type: "simple",
+          symbol: {
+            type: "esriSMS",
+            style: "esriSMSCircle",
+            color: [37, 99, 235, 200],
+            size: 14,
+            outline: { type: "esriSLS", color: [255, 255, 255, 200], width: 1 },
+          },
+          visualVariables: [
+            {
+              type: "sizeInfo",
+              field: "__chart_size__",
+              minDataValue: 0,
+              maxDataValue: 100,
+              minSize: 10,
+              maxSize: 40,
+            },
+          ],
+        });
+      } catch {
+        throw new Error(
+          `Chart renderer fromJSON failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
 
     // Prefer geometry SR; fall back to map view SR so points are not dropped.
