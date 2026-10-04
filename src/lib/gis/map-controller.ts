@@ -1788,15 +1788,19 @@ export class MapController {
     if (!this.originalRenderers.has(layer.id)) {
       this.originalRenderers.set(layer.id, layer.renderer ?? null);
     }
+    // Always request all attributes — limited outFields makes classBreaks /
+    // uniqueValue fall back to defaultSymbol (legend OK, map all gray).
+    try {
+      layer.outFields = ["*"];
+    } catch {
+      /* ignore */
+    }
     layer.renderer = this.modules.jsonUtils.fromJSON(rendererJson);
     layer.visible = true;
     if (isChartLayer(layer)) {
       layer.popupEnabled = false;
     } else {
       layer.popupEnabled = true;
-      if (!layer.outFields || (Array.isArray(layer.outFields) && layer.outFields.length === 0)) {
-        layer.outFields = ["*"];
-      }
       if (!layer.popupTemplate && this.originalPopupTemplates.has(layer.id)) {
         layer.popupTemplate = this.originalPopupTemplates.get(layer.id) ?? null;
       }
