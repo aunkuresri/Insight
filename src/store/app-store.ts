@@ -893,7 +893,9 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
         }
 
-        const where = layer.definitionExpression || "1=1";
+        // Query full attribute set for classification (do not inherit a filter that
+        // emptied the layer). Map definitionExpression still controls what draws.
+        const where = "1=1";
         const keyFieldName = levelMatch.nameField;
 
         // Admin + Crime joins in parallel (was sequential → slower load)
@@ -986,22 +988,15 @@ export const useAppStore = create<AppState>((set, get) => ({
             sizeField: sizeName,
           });
         } else {
-          // Materialize whenever any value field is absent on the geometry layer
-          // (Crime fields always; mixed Crime+admin; legacy table-only maps).
-          const needsJoin =
-            hasCrime ||
-            fieldsMissingOnLayer(
-              layerFieldInfos.map((f) => ({ name: f.name })),
-              valueFields,
-            );
-          const rendererJson = needsJoin
-            ? materializeJoinedBoundaryRenderer({
-                renderer: built.renderer,
-                rows,
-                keyField,
-                valueFields,
-              })
-            : built.renderer;
+          // Always materialize boundary symbology onto uniqueValue by admin name.
+          // classBreaks on indicator fields fails when outFields is limited or
+          // when Crime fields are joined — legend builds from rows but map stays gray.
+          const rendererJson = materializeJoinedBoundaryRenderer({
+            renderer: built.renderer,
+            rows,
+            keyField,
+            valueFields,
+          });
           map.applyRenderer(layer, rendererJson);
           layer.visible = true;
         }
@@ -1060,7 +1055,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                   ? symSizeField
                   : resolveField(adminSchema, symSizeField)?.name ?? null;
               }
-              const where = layer.definitionExpression || "1=1";
+              const where = "1=1";
               const keyFieldName = levelMatch.nameField;
               const crimeNames = crimeFieldIds.slice();
               if (hasCrime && sizeName && isCrimeField(symSizeField) && !crimeNames.includes(sizeName)) {
@@ -1134,20 +1129,12 @@ export const useAppStore = create<AppState>((set, get) => ({
                   sizeField: sizeName,
                 });
               } else {
-                const needsJoin =
-                  hasCrime ||
-                  fieldsMissingOnLayer(
-                    layerFieldInfosBg.map((f) => ({ name: f.name })),
-                    valueFields,
-                  );
-                const rendererJson = needsJoin
-                  ? materializeJoinedBoundaryRenderer({
-                      renderer: built.renderer,
-                      rows,
-                      keyField,
-                      valueFields,
-                    })
-                  : built.renderer;
+                const rendererJson = materializeJoinedBoundaryRenderer({
+                  renderer: built.renderer,
+                  rows,
+                  keyField,
+                  valueFields,
+                });
                 map.applyRenderer(layer, rendererJson);
                 layer.visible = true;
               }
