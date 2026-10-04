@@ -208,6 +208,12 @@ export class MapController {
     { layer: EsriLayer; originalId: string; originalVisible: boolean }
   >();
 
+  /** Client-side FeatureLayers with baked boundary attributes (reliable choropleth). */
+  private joinedBoundaryLayers = new Map<
+    string,
+    { layer: EsriLayer; originalId: string; originalVisible: boolean }
+  >();
+
   /**
    * Cached centroids (one point per admin unit) for fast chart layer builds.
    * Keyed by source layer id → normalized admin name → { geometry, attrs, name }.
@@ -658,6 +664,22 @@ export class MapController {
         const joined = this.joinedChartLayers.get(layer.id);
         if (joined?.layer) {
           const jl = joined.layer as EsriLayer & {
+            definitionExpression?: string;
+            refresh?: () => void;
+            visible?: boolean;
+          };
+          jl.definitionExpression = expression;
+          try {
+            jl.refresh?.();
+          } catch {
+            /* optional */
+          }
+          jl.visible = !hideCoarser;
+        }
+        // Client-side joined boundary layers
+        const joinedB = this.joinedBoundaryLayers.get(layer.id);
+        if (joinedB?.layer) {
+          const jl = joinedB.layer as EsriLayer & {
             definitionExpression?: string;
             refresh?: () => void;
             visible?: boolean;
@@ -1268,6 +1290,28 @@ export class MapController {
     this.joinedChartLayers.clear();
   }
 
+  /** Remove client-side joined boundary layers and restore original visibility. */
+  clearJoinedBoundaryLayers(): void {
+    if (!this.webmap) {
+      this.joinedBoundaryLayers.clear();
+      return;
+    }
+    for (const [, entry] of this.joinedBoundaryLayers) {
+      try {
+        (this.webmap.layers as { remove?: (l: unknown) => void }).remove?.(entry.layer);
+      } catch {
+        /* ignore */
+      }
+      try {
+        const orig = this.findLayerById(entry.originalId);
+        if (orig) orig.visible = entry.originalVisible;
+      } catch {
+        /* ignore */
+      }
+    }
+    this.joinedBoundaryLayers.clear();
+  }
+
   private findLayerById(id: string): EsriLayer | null {
     if (!this.webmap) return null;
     for (const layer of this.featureLayers()) {
@@ -1593,23 +1637,30 @@ export class MapController {
     const sizeValues: number[] = [];
     let oid = 1;
     for (const { geometry, attrs, name } of cache.values()) {
-      const hit = byKey.get(this.normPlace(name));
+      const unit = String(attrs["unit"] ?? attrs["Unit"] ?? "").trim();
+      const code = String(attrs["custom_unit_code"] ?? attrs["Custom_Unit_Code"] ?? "").trim();
+      const hit =
+        byKey.get(this.normPlace(name)) ||
+        byKey.get(this.normPlace(unit)) ||
+        byKey.get(this.normPlace(code));
       const merged: Record<string, unknown> = { ...attrs, [oidField]: oid++ };
       for (const vf of valueFields) {
-        merged[vf] = attrNum(hit, vf);
+        // Prefer joined row; fall back to attrs already on the feature
+        const j = attrNum(hit, vf);
+        const a = attrNum(attrs, vf);
+        merged[vf] = j || a;
       }
       merged[keyField] = name;
 
       // Baked numeric size — reliable for pieChart size visual variable on client layers
-      const chartSize = sizeOf(hit);
+      const chartSize = sizeOf(hit) || sizeOf(merged);
       merged.__chart_size__ = chartSize;
 
-      // Skip empty pies (no slice data)
-      const hasSlice = valueFields.some((vf) => attrNum(hit, vf) > 0);
+      // Skip empty pies (no slice data and no size)
+      const hasSlice = valueFields.some((vf) => Number(merged[vf]) > 0);
       if (!hasSlice && chartSize <= 0) continue;
-      if (!hasSlice) continue;
 
-      sizeValues.push(chartSize);
+      sizeValues.push(chartSize > 0 ? chartSize : 1);
       graphics.push({
         geometry,
         attributes: merged,
@@ -1618,7 +1669,9 @@ export class MapController {
 
     if (!graphics.length) {
       throw new Error(
-        `No chart features could be built for "${layer.title || layer.id}". Check joins and filters.`,
+        `No chart features could be built for "${layer.title || layer.id}" ` +
+          `(centroids=${cache.size}, joinedKeys=${byKey.size}, fields=${valueFields.join(",")}). ` +
+          `Check joins, filters, and that indicator values are non-zero.`,
       );
     }
 
@@ -1783,6 +1836,242 @@ export class MapController {
   }
 
 
+
+  /**
+   * Apply boundary symbology via a client-side FeatureLayer with baked attributes.
+   * Service classBreaks/uniqueValue often draw gray when outFields are limited or
+   * joined Crime fields are missing on the geometry layer — baking values fixes that.
+   */
+  async applyJoinedBoundaryRenderer(options: {
+    layer: EsriLayer;
+    rendererJson: EsriRenderer;
+    rows: Array<Record<string, unknown>>;
+    keyField: string;
+    valueFields: string[];
+  }): Promise<void> {
+    if (!this.modules || !this.webmap) return;
+    const { layer, rows, keyField, valueFields } = options;
+    const rendererJson = JSON.parse(JSON.stringify(options.rendererJson)) as EsriRenderer;
+
+    const attrNum = (row: Record<string, unknown> | undefined, field: string): number => {
+      if (!row || !field) return 0;
+      if (field in row) {
+        const n = Number(row[field]);
+        return Number.isFinite(n) ? n : 0;
+      }
+      const lower = field.toLowerCase();
+      for (const [k, v] of Object.entries(row)) {
+        if (k.toLowerCase() === lower) {
+          const n = Number(v);
+          return Number.isFinite(n) ? n : 0;
+        }
+      }
+      return 0;
+    };
+
+    // Index joined rows by admin name + unit + code
+    const byKey = new Map<string, Record<string, unknown>>();
+    const addKey = (k: string, row: Record<string, unknown>) => {
+      const nk = this.normPlace(k);
+      if (!nk) return;
+      const prev = byKey.get(nk);
+      if (!prev) {
+        byKey.set(nk, { ...row });
+        return;
+      }
+      const merged = { ...prev };
+      for (const vf of valueFields) {
+        const a = attrNum(prev, vf);
+        const b = attrNum(row, vf);
+        // Prefer non-zero; sum when both present (multi-unit rollup)
+        if (a && b) merged[vf] = a + b;
+        else merged[vf] = b || a;
+      }
+      byKey.set(nk, merged);
+    };
+    for (const row of rows) {
+      for (const alt of [keyField, "adm1_en", "adm2_en", "adm3_en", "adm4_en", "unit", "custom_unit_code"]) {
+        for (const [k, v] of Object.entries(row)) {
+          if (k.toLowerCase() === alt.toLowerCase() && v != null && String(v).trim()) {
+            addKey(String(v), row);
+          }
+        }
+      }
+    }
+
+    const oidField = layer.objectIdField || "OBJECTID";
+    let features: EsriFeature[] = [];
+    try {
+      features = await this.queryAttributes(layer, {
+        where: "1=1",
+        outFields: ["*"],
+        returnGeometry: true,
+        num: 50_000,
+      });
+    } catch (err) {
+      throw new Error(
+        `Boundary geometry query failed for "${layer.title || layer.id}": ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+    if (!features.length) {
+      throw new Error(
+        `No boundary features returned for "${layer.title || layer.id}". Check layer visibility and filters.`,
+      );
+    }
+
+    const graphics: unknown[] = [];
+    let oid = 1;
+    for (const f of features) {
+      if (!f.geometry) continue;
+      const attrs = { ...(f.attributes ?? {}) };
+      let name = "";
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k.toLowerCase() === keyField.toLowerCase()) {
+          name = String(v ?? "").trim();
+          break;
+        }
+      }
+      const unit = String(
+        attrs["unit"] ?? attrs["Unit"] ?? attrs["UNIT"] ?? "",
+      ).trim();
+      const code = String(
+        attrs["custom_unit_code"] ?? attrs["Custom_Unit_Code"] ?? "",
+      ).trim();
+      const hit =
+        byKey.get(this.normPlace(name)) ||
+        byKey.get(this.normPlace(unit)) ||
+        byKey.get(this.normPlace(code)) ||
+        undefined;
+
+      const merged: Record<string, unknown> = { ...attrs, [oidField]: oid++ };
+      if (name) merged[keyField] = name;
+      for (const vf of valueFields) {
+        // Prefer joined value; fall back to geometry attribute
+        const joined = hit ? attrNum(hit, vf) : 0;
+        const onFeat = attrNum(attrs, vf);
+        merged[vf] = joined || onFeat;
+      }
+      graphics.push({ geometry: f.geometry, attributes: merged });
+    }
+
+    if (!graphics.length) {
+      throw new Error(
+        `No boundary graphics could be built for "${layer.title || layer.id}".`,
+      );
+    }
+
+    // Remove previous client boundary layer for this source
+    const prev = this.joinedBoundaryLayers.get(layer.id);
+    if (prev) {
+      try {
+        (this.webmap.layers as { remove?: (l: unknown) => void }).remove?.(prev.layer);
+      } catch {
+        /* ignore */
+      }
+      this.joinedBoundaryLayers.delete(layer.id);
+    }
+
+    const FeatureLayerMod = await import("@arcgis/core/layers/FeatureLayer.js");
+    const FeatureLayer = (FeatureLayerMod as { default: new (p: unknown) => EsriLayer }).default;
+
+    const fields: Array<{ name: string; type: string; alias?: string }> = [
+      { name: oidField, type: "oid" },
+      { name: keyField, type: "string" },
+      { name: "unit", type: "string" },
+      { name: "custom_unit_code", type: "string" },
+      { name: "adm1_en", type: "string" },
+      { name: "adm2_en", type: "string" },
+      { name: "adm3_en", type: "string" },
+      { name: "adm4_en", type: "string" },
+    ];
+    for (const vf of valueFields) {
+      if (!fields.some((f) => f.name.toLowerCase() === vf.toLowerCase())) {
+        fields.push({ name: vf, type: "double", alias: vf });
+      }
+    }
+
+    const sampleGeom = (graphics[0] as { geometry?: { spatialReference?: unknown; type?: string } })
+      ?.geometry;
+    let spatialReference = sampleGeom?.spatialReference as unknown;
+    if (!spatialReference && this.view) {
+      try {
+        spatialReference = (this.view as { spatialReference?: unknown }).spatialReference;
+      } catch {
+        spatialReference = undefined;
+      }
+    }
+    if (!spatialReference) spatialReference = { wkid: 4326 };
+
+    const titleLower = (layer.title || "").trim().toLowerCase();
+    const levelMatch = ADMIN_LEVELS.find(
+      (l) =>
+        l.layerTitles.boundary.toLowerCase() === titleLower ||
+        l.layerTitles.chart.toLowerCase() === titleLower ||
+        (layer.title || "").toLowerCase().includes(l.id),
+    );
+    let minScale = Number(layer.minScale);
+    let maxScale = Number(layer.maxScale);
+    if (!Number.isFinite(minScale) || minScale < 0) minScale = 0;
+    if (!Number.isFinite(maxScale) || maxScale < 0) maxScale = 0;
+    if (minScale === 0 && maxScale === 0 && levelMatch) {
+      minScale = levelMatch.minScale;
+      maxScale = levelMatch.maxScale;
+    }
+
+    // Prefer classBreaks / uniqueValue as-is (fields are baked on client features)
+    const renderer = this.modules.jsonUtils.fromJSON(rendererJson);
+    const client = new FeatureLayer({
+      source: graphics,
+      objectIdField: oidField,
+      fields,
+      geometryType: "polygon",
+      spatialReference,
+      renderer,
+      title: `${layer.title || "Boundary"} (data)`,
+      listMode: "hide",
+      popupEnabled: true,
+      outFields: ["*"],
+      opacity: layer.opacity ?? 1,
+      minScale,
+      maxScale,
+      visible: true,
+      definitionExpression: "1=1",
+    }) as EsriLayer & { minScale?: number; maxScale?: number; visible?: boolean };
+
+    try {
+      client.minScale = minScale;
+      client.maxScale = maxScale;
+      client.visible = true;
+    } catch {
+      /* ignore */
+    }
+
+    const originalVisible = layer.visible;
+    layer.visible = false;
+
+    (this.webmap.layers as { add?: (l: unknown) => void }).add?.(client);
+    this.joinedBoundaryLayers.set(layer.id, {
+      layer: client,
+      originalId: layer.id,
+      originalVisible,
+    });
+
+    if (!this.originalRenderers.has(layer.id)) {
+      this.originalRenderers.set(layer.id, layer.renderer ?? null);
+    }
+
+    // Apply current filters to client layer (name / unit clauses)
+    if (this.lastFilters) {
+      try {
+        await this.applyFilters(this.lastFilters, this.lastUnit);
+      } catch {
+        /* optional */
+      }
+    }
+  }
+
   applyRenderer(layer: EsriLayer, rendererJson: EsriRenderer): void {
     if (!this.modules) return;
     if (!this.originalRenderers.has(layer.id)) {
@@ -1817,6 +2106,9 @@ export class MapController {
       this.clearChartCallouts();
       this.clearJoinedChartLayers();
     }
+    if (!group || group === "boundary") {
+      this.clearJoinedBoundaryLayers();
+    }
     for (const layer of this.featureLayers()) {
       if (group) {
         const chart = isChartLayer(layer);
@@ -1847,6 +2139,7 @@ export class MapController {
   destroy(): void {
     this.clearHighlight();
     this.clearJoinedChartLayers();
+    this.clearJoinedBoundaryLayers();
     this.clearCentroidCache();
     for (const h of this.handles) {
       try {
