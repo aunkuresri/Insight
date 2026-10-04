@@ -811,12 +811,25 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Prefer the level the user is viewing (fast). Also apply to other levels in
       // the background so zoom still shows styled layers — without blocking the UI.
       const currentLvl = get().currentLevel();
-      const primary = map.layersFor(symLayerGroup, currentLvl);
-      const others = map
+      let primary = map.layersFor(symLayerGroup, currentLvl);
+      let others = map
         .layersFor(symLayerGroup, "all")
         .filter((l) => !primary.some((p) => p.id === l.id));
-      const layers = primary.length ? primary : map.layersFor(symLayerGroup, "all");
-      if (!layers.length) throw new Error("No matching web map layers were found for that group / level.");
+      let layers = primary.length ? primary : map.layersFor(symLayerGroup, "all");
+      // Soft fallback: any feature layer whose title contains Boundary/Chart
+      if (!layers.length) {
+        const needle = symLayerGroup === "chart" ? "chart" : "boundary";
+        layers = map.featureLayers().filter((l) =>
+          (l.title || "").toLowerCase().includes(needle),
+        );
+        primary = layers;
+        others = [];
+      }
+      if (!layers.length) {
+        throw new Error(
+          `No ${symLayerGroup} layers found in the web map. Expected titles like "Division ${symLayerGroup === "chart" ? "Chart" : "Boundary"}".`,
+        );
+      }
       // Stash for background pass
       (map as unknown as { __pendingSymLayers?: typeof others }).__pendingSymLayers = others;
 
@@ -925,33 +938,58 @@ export const useAppStore = create<AppState>((set, get) => ({
             : Promise.resolve([] as Array<Record<string, unknown>>),
         ]);
 
-        // Merge by admin name so mixed Crime + Demography (etc.) both have values
-        const mergeKey = (row: Record<string, unknown>) =>
-          String(attrValue(row, keyFieldName) ?? attrValue(row, "Unit") ?? "")
-            .trim()
-            .toLowerCase();
+        // Merge by unit / code first (Crime_Data), then admin name (indicators)
+        const mergeKeys = (row: Record<string, unknown>): string[] => {
+          const keys: string[] = [];
+          for (const f of ["unit", "Unit", "custom_unit_code", "Custom_Unit_Code", keyFieldName]) {
+            const v = String(attrValue(row, f) ?? "").trim().toLowerCase();
+            if (v) keys.push(v);
+          }
+          return keys;
+        };
 
         const byKey = new Map<string, Record<string, unknown>>();
-        for (const row of adminRows) {
-          const k = mergeKey(row);
-          if (!k) continue;
-          byKey.set(k, { ...row });
-        }
-        for (const row of crimeRows) {
-          const k = mergeKey(row);
-          if (!k) continue;
-          const prev = byKey.get(k);
-          if (prev) {
-            byKey.set(k, { ...prev, ...row });
-          } else {
-            byKey.set(k, { ...row });
+        const put = (row: Record<string, unknown>) => {
+          const keys = mergeKeys(row);
+          if (!keys.length) {
+            byKey.set(`_r${byKey.size}`, { ...row });
+            return;
           }
+          const primary = keys[0]!;
+          const prev = byKey.get(primary);
+          const merged = prev ? { ...prev, ...row } : { ...row };
+          for (const k of keys) byKey.set(k, merged);
+        };
+        for (const row of adminRows) put(row);
+        for (const row of crimeRows) put(row);
+        // Unique rows (same object may be under many keys)
+        const seen = new Set<Record<string, unknown>>();
+        let rows: Array<Record<string, unknown>> = [];
+        for (const row of byKey.values()) {
+          if (seen.has(row)) continue;
+          seen.add(row);
+          rows.push(row);
         }
-        const rows = Array.from(byKey.values());
 
         if (!rows.length) {
+          // Last resort: use geometry layer attributes as classification rows
+          try {
+            const feats = await map.queryAttributes(layer, {
+              where: "1=1",
+              outFields: ["*"],
+              returnGeometry: false,
+              num: 50_000,
+            });
+            for (const f of feats) {
+              if (f.attributes) rows.push({ ...f.attributes });
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+        if (!rows.length) {
           throw new Error(
-            `No joined rows for "${layer.title}". Check filters and that the indicator tables are loaded.`,
+            `No data rows for "${layer.title}" (admin=${adminRows.length}, crime=${crimeRows.length}). Clear filters; confirm Crime Data table is on the web map.`,
           );
         }
 
@@ -1142,11 +1180,19 @@ export const useAppStore = create<AppState>((set, get) => ({
         })();
       }
     } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : err && typeof err === "object" && "message" in err
+            ? String((err as { message: unknown }).message)
+            : typeof err === "string"
+              ? err
+              : "Symbology apply failed.";
       set({
         symApplying: false,
         toast: {
           kind: "danger",
-          message: err instanceof Error ? err.message : "Symbology apply failed.",
+          message: msg || "Symbology apply failed.",
         },
       });
     }
