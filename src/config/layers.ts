@@ -14,7 +14,7 @@
  * No admin indicator table join is required. Optional `tableTitle` is kept only
  * for legacy maps that still host Division.csv / District.csv / etc.
  *
- * Crime data remains a separate hosted table, joined by Unit / Custom_Unit_Code
+ * Crime_Data remains a separate hosted table, joined by Unit / Custom_Unit_Code
  * (aggregated by year/month / dateFilter when set). Chart pie positions use
  * service centroids from the geometry layers (no admin JSON required).
  */
@@ -83,7 +83,7 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       chart: "Division Chart",
     },
     tableTitle: "Division.csv",
-    tableJoinFields: ["adm1_en", "Unit"],
+    tableJoinFields: ["adm1_en", "unit"],
     minScale: 0,
     maxScale: 2_629_532,
     viewScale: 4_200_000,
@@ -102,7 +102,7 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       chart: "District Chart",
     },
     tableTitle: "District.csv",
-    tableJoinFields: ["adm2_en", "Unit"],
+    tableJoinFields: ["adm2_en", "unit"],
     minScale: 2_629_532,
     maxScale: 689_316,
     viewScale: 1_350_000,
@@ -121,7 +121,7 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       chart: "Upazila Chart",
     },
     tableTitle: "Upazila.csv",
-    tableJoinFields: ["adm3_en", "Unit"],
+    tableJoinFields: ["adm3_en", "unit"],
     minScale: 689_319,
     maxScale: 115_648,
     viewScale: 260_000,
@@ -140,18 +140,25 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       chart: "Union Chart",
     },
     tableTitle: "Union.csv",
-    tableJoinFields: ["adm4_en", "Unit", "Custom_Unit_Code"],
+    tableJoinFields: ["adm4_en", "unit", "custom_unit_code"],
     minScale: 115_648,
     maxScale: 0,
     viewScale: 36_000,
   },
 ];
 
-/** Crime time-series hosted table (by Unit / Custom_Unit_Code / year / month). */
+/**
+ * Crime time-series hosted table (by unit / custom_unit_code / year / month).
+ * Web map title is typically "Crime Data" (also matches Crime_Data.csv).
+ * Field names on the service are lowercase: unit, custom_unit_code, total_cases, …
+ * Join to geometry layers is by custom_unit_code (Crime unit "DMP" ≠ layer unit
+ * "Dhaka City Corporation"; both share code 31).
+ */
 export const CRIME_TABLE = {
-  /** Primary title on current web map (also matches Crime_Data.csv via normalize). */
   title: "Crime Data",
-  joinFields: ["Unit", "Custom_Unit_Code"],
+  /** Alternate titles to try when discovering the table on the web map. */
+  titleAliases: ["Crime_Data.csv", "Crime_Data", "CrimeData", "Crime Data.csv"],
+  joinFields: ["unit", "custom_unit_code", "Unit", "Custom_Unit_Code"],
 } as const;
 
 /** Calendar month order for filter dropdowns. */
@@ -200,7 +207,7 @@ export const FILTER_KEYS: AdminLevelId[] = ["division", "district", "upazila", "
 
 export type LocationFilters = Record<AdminLevelId, string | null>;
 
-/** Crime temporal / unit filters (independent of admin geography). */
+/** Crime_Data temporal / unit filters (independent of admin geography). */
 export type CrimeFilters = {
   unit: string | null;
   /** Legacy exact year — still used when dateFilter.mode === "exact" */
