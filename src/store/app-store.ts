@@ -988,17 +988,15 @@ export const useAppStore = create<AppState>((set, get) => ({
             sizeField: sizeName,
           });
         } else {
-          // Always materialize boundary symbology onto uniqueValue by admin name.
-          // classBreaks on indicator fields fails when outFields is limited or
-          // when Crime fields are joined — legend builds from rows but map stays gray.
-          const rendererJson = materializeJoinedBoundaryRenderer({
-            renderer: built.renderer,
+          // Client-side FeatureLayer with baked attributes — reliable choropleth
+          // (service classBreaks often stays gray when outFields limited / Crime join).
+          await map.applyJoinedBoundaryRenderer({
+            layer,
+            rendererJson: built.renderer,
             rows,
             keyField,
             valueFields,
           });
-          map.applyRenderer(layer, rendererJson);
-          layer.visible = true;
         }
 
         lastLegend = built.legend;
@@ -1129,14 +1127,13 @@ export const useAppStore = create<AppState>((set, get) => ({
                   sizeField: sizeName,
                 });
               } else {
-                const rendererJson = materializeJoinedBoundaryRenderer({
-                  renderer: built.renderer,
+                await map.applyJoinedBoundaryRenderer({
+                  layer,
+                  rendererJson: built.renderer,
                   rows,
                   keyField,
                   valueFields,
                 });
-                map.applyRenderer(layer, rendererJson);
-                layer.visible = true;
               }
             } catch {
               /* background — ignore per-level failures */
