@@ -71,11 +71,6 @@ export type EsriLayer = {
   queryFeatureCount: (query: Record<string, unknown>) => Promise<number>;
   createQuery?: () => Record<string, unknown>;
   url?: string;
-  load?: () => Promise<unknown>;
-  loaded?: boolean;
-  listMode?: string;
-  isTable?: boolean;
-  parent?: { visible?: boolean; type?: string };
   applyEdits?: (edits: {
     updateFeatures?: Array<{ attributes: Record<string, unknown> }>;
   }) => Promise<{ updateFeatureResults?: Array<{ objectId?: number; error?: unknown }> }>;
@@ -401,38 +396,12 @@ export class MapController {
       scaleBar,
     );
 
-    // Ensure Boundary/Chart feature layers are listable + queryable (web map may hide children)
-    for (const layer of this.allDataLayers()) {
-      try {
-        const anyLayer = layer as EsriLayer & { listMode?: string; isTable?: boolean };
-        // Show geometry layers in the LayerList (groups still nest them)
-        if (/boundary|chart/i.test(layer.title || "")) {
-          anyLayer.listMode = "show";
-        }
-        // Keep hosted tables out of the operational layer list noise
-        if (anyLayer.isTable || /csv|crime_data/i.test(layer.title || "")) {
-          anyLayer.listMode = anyLayer.listMode || "hide";
-        }
-      } catch {
-        /* listMode optional */
-      }
-    }
-
     for (const layer of this.featureLayers()) {
       this.originalRenderers.set(layer.id, layer.renderer);
       this.originalPopupTemplates.set(layer.id, layer.popupTemplate ?? null);
 
-      // Ensure group parents are visible so children can draw
-      try {
-        const parent = (layer as EsriLayer & { parent?: { visible?: boolean; type?: string } }).parent;
-        if (parent && parent.type === "group") parent.visible = true;
-      } catch {
-        /* parent optional */
-      }
-
       if (isChartLayer(layer)) {
         layer.popupEnabled = false;
-        // Chart layers stay in the list but default visibility follows the web map
         continue;
       }
 
@@ -515,16 +484,8 @@ export class MapController {
   allDataLayers(): EsriLayer[] {
     if (!this.webmap) return [];
     const byId = new Map<string, EsriLayer>();
-    const accept = (layer: EsriLayer) => {
-      const t = String(layer.type || "").toLowerCase();
-      // feature / table / csv / subtype-group tables used as hosted tables
-      if (t === "feature" || t === "table" || t === "csv" || t === "subtype-group") return true;
-      // any layer that can be queried (covers enterprise table variants)
-      if (typeof layer.queryFeatures === "function") return true;
-      return false;
-    };
     for (const layer of this.webmap.allLayers.toArray()) {
-      if (accept(layer)) {
+      if (layer.type === "feature" || layer.type === "table") {
         byId.set(layer.id || layer.title || String(byId.size), layer);
       }
     }
@@ -557,17 +518,11 @@ export class MapController {
     if (altHit) return altHit;
     const byNorm = layers.find((layer) => norm(layer.title || "") === wantedNorm);
     if (byNorm) return byNorm;
-    // Soft match only for tables (csv / crime / data) — never for Boundary/Chart titles
-    const isTableLookup = /csv|table|crime|data/i.test(wanted);
-    if (isTableLookup) {
-      const soft = layers.find((layer) => {
-        const t = (layer.title || "").trim().toLowerCase();
-        if (/\b(boundary|chart)\b/i.test(t)) return false;
-        return t.includes(wanted) || wanted.includes(t) || norm(t).includes(wantedNorm);
-      });
-      if (soft) return soft;
-    }
-    return null;
+    const soft = layers.find((layer) => {
+      const t = (layer.title || "").trim().toLowerCase();
+      return t.includes(wanted) || wanted.includes(t);
+    });
+    return soft ?? null;
   }
 
   layersFor(group: LayerGroupId, levelId: AdminLevelId | "all"): EsriLayer[] {
@@ -589,8 +544,14 @@ export class MapController {
    * Unit is applied when the layer has a Unit field; otherwise names matching
    * that Unit are loaded from the hosted admin table and used in an IN clause.
    */
+  /** Last filters applied — reused when rebuilding client chart layers. */
+  private lastFilters: LocationFilters | null = null;
+  private lastUnit: string | null = null;
+
   async applyFilters(filters: LocationFilters, unit?: string | null): Promise<void> {
-    const unitTrim = unit?.trim() || null;
+    this.lastFilters = { ...filters };
+    this.lastUnit = unit?.trim() || null;
+    const unitTrim = this.lastUnit;
     // Deepest selected admin filter (union > upazila > district > division).
     // Coarser boundary/chart layers are hidden so e.g. selecting a Union does not
     // leave the full Upazila polygon visible underneath.
@@ -600,7 +561,7 @@ export class MapController {
       .filter((i) => i >= 0)
       .reduce((a, b) => Math.max(a, b), -1);
 
-    // Pre-load name lists per level when Unit is set but may not exist on geometry.
+    // Pre-load name lists per level when Unit is set (Crime Unit ≠ always geometry Unit).
     const namesByLevel = new Map<string, string[]>();
     if (unitTrim) {
       for (const level of ADMIN_LEVELS) {
@@ -628,8 +589,14 @@ export class MapController {
         } else {
           const schema = this.schemaOf(layer);
           const hasUnit = schema.some((f) => f.name.toLowerCase() === "unit");
-          expression = whereForLevel(level, filters, hasUnit ? unitTrim : null) || "1=1";
-          if (unitTrim && !hasUnit) {
+          const hasCode = schema.some((f) => f.name.toLowerCase() === "custom_unit_code");
+          // Division polygons are whole divisions — never filter them by Unit=
+          // (one division contains many Units; Unit scopes district/upazila/union only).
+          const unitOnThisLevel = Boolean(unitTrim) && level.id !== "division";
+          expression =
+            whereForLevel(level, filters, unitOnThisLevel && hasUnit ? unitTrim : null) || "1=1";
+
+          if (unitOnThisLevel && unitTrim) {
             const names = namesByLevel.get(level.id) ?? [];
             if (names.length) {
               const nameField = level.nameField;
@@ -637,10 +604,23 @@ export class MapController {
                 .map((n) => `'${n.replaceAll("'", "''")}'`)
                 .join(",");
               const nameClause = `${nameField} IN (${inList})`;
-              expression =
-                expression && expression !== "1=1"
-                  ? `(${expression}) AND (${nameClause})`
-                  : nameClause;
+              // Prefer name IN list (reliable). If Unit field also exists, OR with Unit=
+              // so either matching path keeps features visible.
+              if (hasUnit) {
+                const unitClause = `Unit = '${unitTrim.replaceAll("'", "''")}'`;
+                const unitMatch = `(${unitClause}) OR (${nameClause})`;
+                expression =
+                  expression && expression !== "1=1"
+                    ? `(${expression}) AND (${unitMatch})`
+                    : unitMatch;
+              } else {
+                expression =
+                  expression && expression !== "1=1"
+                    ? `(${expression}) AND (${nameClause})`
+                    : nameClause;
+              }
+            } else if (!hasUnit && hasCode) {
+              // Last resort: keep admin filters only; crime join still scopes analytics
             }
           }
           if (!expression) expression = "1=1";
@@ -653,25 +633,36 @@ export class MapController {
           /* optional */
         }
 
-        // Client-side joined chart layers must follow the same filter
+        // Client-side joined chart layers must follow the same filter.
+        // Use name-field filter when possible — client points always carry adm*_en.
         const joined = this.joinedChartLayers.get(layer.id);
         if (joined?.layer) {
           const jl = joined.layer as EsriLayer & {
             definitionExpression?: string;
             refresh?: () => void;
+            visible?: boolean;
           };
-          jl.definitionExpression = expression;
+          let chartExpr = expression;
+          if (!hideCoarser && unitTrim && level.id !== "division") {
+            const names = namesByLevel.get(level.id) ?? [];
+            if (names.length) {
+              const inList = names.map((n) => `'${n.replaceAll("'", "''")}'`).join(",");
+              const nameClause = `${level.nameField} IN (${inList})`;
+              const adminOnly = whereForLevel(level, filters, null) || "1=1";
+              chartExpr =
+                adminOnly !== "1=1" ? `(${adminOnly}) AND (${nameClause})` : nameClause;
+            }
+          } else if (!hideCoarser && level.id === "division") {
+            // Division chart: admin division filter only (no Unit=)
+            chartExpr = whereForLevel(level, filters, null) || "1=1";
+          }
+          jl.definitionExpression = chartExpr;
           try {
             jl.refresh?.();
           } catch {
             /* optional */
           }
-          // Hide joined chart when parent chart is hidden (coarser level)
-          if (hideCoarser) {
-            jl.visible = false;
-          } else {
-            jl.visible = true;
-          }
+          jl.visible = !hideCoarser;
         }
       }
     }
@@ -1012,72 +1003,30 @@ export class MapController {
       orderByFields?: string[];
       num?: number;
       returnGeometry?: boolean;
+      /** Prefer service-side centroid (fast) over full polygon geometry. */
       returnCentroid?: boolean;
       returnDistinctValues?: boolean;
       geometry?: unknown | null;
-      ignoreDefinitionExpression?: boolean;
     } = {},
   ): Promise<EsriFeature[]> {
-    // Match the working feature-class path: page through results (maxRecordCount safe).
-    // When ignoreDefinitionExpression is set, temporarily clear layer filter so joins
-    // / symbology can read all attributes even if the map is filtered.
-    const prevDef = layer.definitionExpression;
-    const clearDef = options.ignoreDefinitionExpression === true;
-    if (clearDef) {
-      try {
-        (layer as { definitionExpression: string | null }).definitionExpression = null;
-      } catch {
-        try {
-          layer.definitionExpression = "1=1";
-        } catch {
-          /* read-only */
-        }
-      }
+    const where = options.where || layer.definitionExpression || "1=1";
+    const query: Record<string, unknown> = {
+      where,
+      outFields: options.outFields ?? ["*"],
+      returnGeometry: options.returnGeometry ?? false,
+      num: options.num,
+      orderByFields: options.orderByFields,
+      returnDistinctValues: options.returnDistinctValues,
+    };
+    if (options.returnCentroid) {
+      query.returnCentroid = true;
     }
-
-    try {
-      const where =
-        options.where ||
-        (!clearDef ? layer.definitionExpression : null) ||
-        "1=1";
-      const pageSize = 2000;
-      const features: EsriFeature[] = [];
-      let start = 0;
-      const hardCap = options.num ?? 20_000;
-      const geometry = options.geometry ?? null;
-
-      while (features.length < hardCap) {
-        const take = Math.min(pageSize, hardCap - features.length);
-        const query: Record<string, unknown> = {
-          where,
-          outFields: options.outFields ?? ["*"],
-          returnGeometry: options.returnGeometry ?? false,
-          returnDistinctValues: options.returnDistinctValues ?? false,
-          orderByFields: options.orderByFields,
-          num: take,
-          start,
-        };
-        if (options.returnCentroid) query.returnCentroid = true;
-        if (geometry) {
-          query.geometry = geometry;
-          query.spatialRelationship = "intersects";
-        }
-        const result = await layer.queryFeatures(query);
-        const batch = result.features ?? [];
-        features.push(...batch);
-        if (!result.exceededTransferLimit || batch.length === 0) break;
-        start += batch.length;
-      }
-      return features;
-    } finally {
-      if (clearDef) {
-        try {
-          layer.definitionExpression = prevDef;
-        } catch {
-          /* restore optional */
-        }
-      }
+    if (options.geometry) {
+      query.geometry = options.geometry;
+      query.spatialRelationship = "intersects";
     }
+    const result = await layer.queryFeatures(query);
+    return result.features ?? [];
   }
 
   async queryStats(
@@ -1319,13 +1268,38 @@ export class MapController {
     keyField: string,
   ): Promise<Map<string, { geometry: unknown; attrs: Record<string, unknown>; name: string }>> {
     const existing = this.centroidCache.get(layer.id);
-    if (existing && existing.size > 0) return existing;
+    if (existing && existing.size > 0) {
+      // Rebuild if cache was built with sparse outFields (no Unit) — Unit filter
+      // on client chart layers would otherwise hide every point.
+      const sample = existing.values().next().value as
+        | { attrs?: Record<string, unknown> }
+        | undefined;
+      const attrs = sample?.attrs ?? {};
+      const hasFilterKeys =
+        "Unit" in attrs ||
+        "Custom_Unit_Code" in attrs ||
+        "adm1_en" in attrs ||
+        "adm2_en" in attrs;
+      if (hasFilterKeys) return existing;
+      this.centroidCache.delete(layer.id);
+    }
 
-    // Service centroids / light geometry query (preferred — fields live on layers)
+    // Service centroids / light geometry query (preferred — fields live on layers).
+    // Include Unit / Custom_Unit_Code / all adm* so client chart layers survive filters.
     const oid = layer.objectIdField || "OBJECTID";
+    const cacheOutFields = [
+      oid,
+      keyField,
+      "adm1_en",
+      "adm2_en",
+      "adm3_en",
+      "adm4_en",
+      "Unit",
+      "Custom_Unit_Code",
+    ];
     let features = await this.queryAttributes(layer, {
       where: "1=1",
-      outFields: [oid, keyField],
+      outFields: cacheOutFields,
       returnGeometry: false,
       returnCentroid: true,
       num: 50_000,
@@ -1338,7 +1312,7 @@ export class MapController {
     if (withGeom.length < Math.max(1, Math.floor(features.length * 0.2))) {
       features = await this.queryAttributes(layer, {
         where: "1=1",
-        outFields: [oid, keyField],
+        outFields: cacheOutFields,
         returnGeometry: true,
         num: 50_000,
       });
@@ -1690,12 +1664,26 @@ export class MapController {
     }
 
     const renderer = this.modules.jsonUtils.fromJSON(rendererJson);
+
+    // Prefer geometry SR; fall back to map view SR so points are not dropped.
+    let spatialReference = sampleGeom?.spatialReference as unknown;
+    if (!spatialReference && this.view) {
+      try {
+        spatialReference = (this.view as { spatialReference?: unknown }).spatialReference;
+      } catch {
+        spatialReference = undefined;
+      }
+    }
+    if (!spatialReference) {
+      spatialReference = { wkid: 4326 };
+    }
+
     const client = new FeatureLayer({
       source: graphics,
       objectIdField: oidField,
       fields,
       geometryType: "point",
-      spatialReference: sampleGeom?.spatialReference,
+      spatialReference,
       renderer,
       title: `${layer.title || "Chart"} (data)`,
       listMode: "hide",
@@ -1704,11 +1692,22 @@ export class MapController {
       opacity: layer.opacity ?? 1,
       minScale,
       maxScale,
-    }) as EsriLayer & { minScale?: number; maxScale?: number };
+      visible: true,
+      // Inherit admin filter only (name field). Unit= is applied later via applyFilters
+      // using adm*_en on these client features — do not copy a Unit= expression that
+      // would hide all points when Unit attributes were missing from the old cache.
+      definitionExpression: "1=1",
+    }) as EsriLayer & {
+      minScale?: number;
+      maxScale?: number;
+      visible?: boolean;
+      definitionExpression?: string;
+    };
 
     try {
       client.minScale = minScale;
       client.maxScale = maxScale;
+      client.visible = true;
     } catch {
       /* ignore */
     }
@@ -1726,6 +1725,16 @@ export class MapController {
     if (!this.originalRenderers.has(layer.id)) {
       this.originalRenderers.set(layer.id, layer.renderer ?? null);
     }
+
+    // Re-apply current filters so chart points respect Division/Unit selection
+    // using name-field expressions (client features carry adm* / Unit).
+    if (this.lastFilters) {
+      try {
+        await this.applyFilters(this.lastFilters, this.lastUnit);
+      } catch {
+        /* optional — filters applied on next user change */
+      }
+    }
   }
 
 
@@ -1735,6 +1744,7 @@ export class MapController {
       this.originalRenderers.set(layer.id, layer.renderer ?? null);
     }
     layer.renderer = this.modules.jsonUtils.fromJSON(rendererJson);
+    layer.visible = true;
     if (isChartLayer(layer)) {
       layer.popupEnabled = false;
     } else {
@@ -1745,6 +1755,11 @@ export class MapController {
       if (!layer.popupTemplate && this.originalPopupTemplates.has(layer.id)) {
         layer.popupTemplate = this.originalPopupTemplates.get(layer.id) ?? null;
       }
+    }
+    try {
+      (layer as { refresh?: () => void }).refresh?.();
+    } catch {
+      /* optional */
     }
   }
 
