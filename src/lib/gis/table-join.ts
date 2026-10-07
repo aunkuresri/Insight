@@ -51,6 +51,7 @@ function normalizePlaceName(value: unknown): string {
   let s = normalizeKeyPart(value);
   if (!s) return s;
   s = s.replace(/\s+/g, " ");
+  // Official renames / alternate spellings used across layers vs tables
   const pairs: Array<[RegExp, string]> = [
     [/\bbarishal\b/g, "barisal"],
     [/\bchattogram\b/g, "chittagong"],
@@ -151,6 +152,7 @@ export function findCrimeTable(map: MapLike): EsriLayer | null {
     const hit = findHostedTable(map, t);
     if (hit) return hit;
   }
+  // Soft match any layer/table whose normalized title contains "crime"
   for (const layer of map.featureLayers()) {
     const n = normalizeTableTitle(layer.title || "");
     if (n.includes("crime") && (n.includes("data") || n === "crime")) return layer;
@@ -158,6 +160,10 @@ export function findCrimeTable(map: MapLike): EsriLayer | null {
   return null;
 }
 
+/**
+ * Resolve a Crime unit name (e.g. DMP, Barishal Range) to custom_unit_code values.
+ * Geometry layers use different Unit labels (Dhaka City Corporation) but share codes.
+ */
 export async function resolveCrimeUnitCodes(
   map: MapLike,
   unitName: string,
@@ -170,12 +176,12 @@ export async function resolveCrimeUnitCodes(
   const wantNorm = normalizePlaceName(unitName);
   const codes = new Set<string>();
   for (const row of rows) {
-    const u = String(attrGet(row, "unit") ?? attrGet(row, "Unit") ?? "")
+    const u = String(attrGet(row, "unit") ?? attrGet(row, "unit") ?? attrGet(row, "Unit") ?? "")
       .trim()
       .toLowerCase();
     if (u !== want && normalizePlaceName(u) !== wantNorm) continue;
     const code = String(
-      attrGet(row, "custom_unit_code") ?? attrGet(row, "Custom_Unit_Code") ?? "",
+      attrGet(row, "custom_unit_code") ?? attrGet(row, "custom_unit_code") ?? attrGet(row, "Custom_Unit_Code") ?? "",
     ).trim();
     if (code) codes.add(code);
   }
@@ -299,6 +305,8 @@ export async function queryJoinedAttributes(options: {
     num: num ?? 50_000,
   });
 
+  // Crime Unit names (DMP) ≠ geometry Unit labels (Dhaka City Corporation).
+  // Resolve Crime unit → custom_unit_code, then filter geometry by code.
   const unitCodes = unitFilter
     ? await resolveCrimeUnitCodes(map, unitFilter).catch(() => [] as string[])
     : [];
@@ -433,6 +441,7 @@ export async function loadCrimeFilterOptions(map: MapLike): Promise<{
   };
 }
 
+/** Admin Unit names for Unit filter, restricted by Division when set. */
 export async function loadCascadedUnitOptions(
   map: MapLike,
   division: string | null,
@@ -510,7 +519,316 @@ export async function queryCrimeAggregates(options: {
   };
 }
 
-/** SEE ARTIFACTS/00_FIX_CRIME_CHART/src_lib_gis_table-join.ts FOR FULL FILE — this restore is incomplete if truncated */
-export async function queryJoinedCrimeAttributes(): Promise<Array<Record<string, unknown>>> {
-  return [];
+/**
+ * Join Crime_Data aggregates onto geometry features.
+ * Matches primarily by Custom_Unit_Code, then by Unit name.
+ * Crime field values are coerced to numbers for symbology.
+ */
+export async function queryJoinedCrimeAttributes(options: {
+  map: MapLike;
+  level: AdminLevel;
+  layer: EsriLayer;
+  fieldNames: string[];
+  where?: string;
+  geometry?: unknown | null;
+  crimeFilters?: Partial<CrimeFilters> | null;
+  units?: string[] | null;
+  orderByFields?: string[];
+  num?: number;
+}): Promise<Array<Record<string, unknown>>> {
+  const crime = await queryCrimeAggregates({
+    map: options.map,
+    fieldNames: options.fieldNames,
+    units: options.units,
+    crimeFilters: options.crimeFilters,
+  });
+
+  // Primary index: Custom_Unit_Code → aggregated crime row
+  const byCode = new Map<string, Record<string, unknown>>();
+  const byUnitName = new Map<string, Record<string, unknown>>();
+  for (const row of crime.byUnit) {
+    const code = String(row.Custom_Unit_Code ?? "").trim();
+    const u = String(attrGet(row, "unit") ?? row.Unit ?? "").trim();
+    if (code) byCode.set(code.toLowerCase(), row);
+    if (u) {
+      byUnitName.set(u.toLowerCase(), row);
+      const uNorm = normalizePlaceName(u);
+      if (uNorm) byUnitName.set(uNorm, row);
+    }
+  }
+
+  /**
+   * adminName (normalized) → Custom_Unit_Code / Unit lists for crime rollup.
+   * Prefer geometry layer attributes (new web map); fall back to hosted admin table.
+   */
+  const codesByAdminName = new Map<string, string[]>();
+  const unitsByAdminName = new Map<string, string[]>();
+  const indexAdminRows = (adminRows: Array<Record<string, unknown>>) => {
+    for (const row of adminRows) {
+      const rawName = String(attrGet(row, options.level.nameField) ?? "").trim();
+      const name = normalizePlaceName(rawName);
+      if (!name) continue;
+      const code = String(
+        attrGet(row, "Custom_Unit_Code") ?? attrGet(row, "custom_unit_code") ?? "",
+      ).trim();
+      const unit = String(attrGet(row, "unit") ?? attrGet(row, "Unit") ?? "").trim();
+      const nameKeys = Array.from(new Set([name, rawName.toLowerCase()].filter(Boolean)));
+      for (const nk of nameKeys) {
+        if (code) {
+          const list = codesByAdminName.get(nk) ?? [];
+          if (!list.includes(code)) list.push(code);
+          codesByAdminName.set(nk, list);
+        }
+        if (unit) {
+          const list = unitsByAdminName.get(nk) ?? [];
+          if (!list.includes(unit)) list.push(unit);
+          unitsByAdminName.set(nk, list);
+        }
+      }
+    }
+  };
+  try {
+    const boundary = options.map.findLayer(options.level.layerTitles.boundary);
+    if (boundary) {
+      const feats = await options.map.queryAttributes(boundary, {
+        where: "1=1",
+        outFields: ["*"],
+        returnGeometry: false,
+        num: 50_000,
+      });
+      indexAdminRows(feats.map((f) => ({ ...(f.attributes ?? {}) })));
+    }
+  } catch {
+    /* boundary optional */
+  }
+  if (!codesByAdminName.size && !unitsByAdminName.size) {
+    try {
+      const adminTable = findAdminTable(options.map, options.level.id);
+      if (adminTable) {
+        const { rows: adminRows } = await loadTableRows(options.map, adminTable);
+        indexAdminRows(adminRows);
+      }
+    } catch {
+      /* admin table optional */
+    }
+  }
+
+  const sumCrimeForCodes = (codes: string[]): Record<string, number> | null => {
+    const sums: Record<string, number> = {};
+    for (const name of options.fieldNames) sums[name] = 0;
+    let any = false;
+    for (const c of codes) {
+      const row = byCode.get(String(c).trim().toLowerCase());
+      if (!row) continue;
+      any = true;
+      for (const name of options.fieldNames) {
+        const n = Number(attrGet(row, name));
+        if (Number.isFinite(n)) sums[name] += n;
+      }
+    }
+    return any ? sums : null;
+  };
+
+  const sumCrimeForUnits = (unitNames: string[]): Record<string, number> | null => {
+    const sums: Record<string, number> = {};
+    for (const name of options.fieldNames) sums[name] = 0;
+    let any = false;
+    for (const u of unitNames) {
+      const nk = u.toLowerCase();
+      const row = byUnitName.get(nk) || byUnitName.get(normalizePlaceName(u));
+      if (!row) continue;
+      any = true;
+      for (const name of options.fieldNames) {
+        const n = Number(attrGet(row, name));
+        if (Number.isFinite(n)) sums[name] += n;
+      }
+    }
+    return any ? sums : null;
+  };
+
+  // Chart layers are often empty placeholders — join against Boundary geometry instead.
+  let layerFeatures = await options.map.queryAttributes(options.layer, {
+    where: options.where || options.layer.definitionExpression || "1=1",
+    outFields: ["*"],
+    returnGeometry: false,
+    geometry: options.geometry,
+    num: 50_000,
+  });
+  if (!layerFeatures.length) {
+    try {
+      const boundary = options.map.findLayer(options.level.layerTitles.boundary);
+      if (boundary) {
+        layerFeatures = await options.map.queryAttributes(boundary, {
+          where: "1=1",
+          outFields: ["*"],
+          returnGeometry: false,
+          geometry: options.geometry,
+          num: 50_000,
+        });
+      }
+    } catch {
+      /* boundary optional */
+    }
+  }
+
+  // Crime_Data → geometry: match Unit first, then roll up by admin name via
+  // Custom_Unit_Code / Unit lists (codesByAdminName / unitsByAdminName).
+  let merged = layerFeatures.map((f) => {
+    const attrs = { ...(f.attributes ?? {}) };
+    const featUnit = String(attrGet(attrs, "unit") ?? attrGet(attrs, "Unit") ?? "").trim();
+    const featCode = String(
+      attrGet(attrs, "Custom_Unit_Code") ?? attrGet(attrs, "custom_unit_code") ?? "",
+    ).trim();
+    const adminNameRaw = String(attrGet(attrs, options.level.nameField) ?? "").trim();
+    const adminNorm = normalizePlaceName(adminNameRaw);
+
+    let sums: Record<string, number> | null = null;
+
+    // 1) Direct unit / code match (Crime_Data is by Unit)
+    if (featCode && byCode.has(featCode.toLowerCase())) {
+      const row = byCode.get(featCode.toLowerCase())!;
+      sums = {};
+      for (const name of options.fieldNames) {
+        const n = Number(attrGet(row, name));
+        sums[name] = Number.isFinite(n) ? n : 0;
+      }
+    } else if (featUnit) {
+      const row =
+        byUnitName.get(featUnit.toLowerCase()) ||
+        byUnitName.get(normalizePlaceName(featUnit)) ||
+        null;
+      if (row) {
+        sums = {};
+        for (const name of options.fieldNames) {
+          const n = Number(attrGet(row, name));
+          sums[name] = Number.isFinite(n) ? n : 0;
+        }
+      }
+    }
+
+    // 2) Admin-name rollup (Division/District/… charts): sum all units under this name
+    if (!sums && adminNorm) {
+      const codes = codesByAdminName.get(adminNorm) || codesByAdminName.get(adminNameRaw.toLowerCase());
+      if (codes?.length) sums = sumCrimeForCodes(codes);
+      if (!sums) {
+        const units = unitsByAdminName.get(adminNorm) || unitsByAdminName.get(adminNameRaw.toLowerCase());
+        if (units?.length) sums = sumCrimeForUnits(units);
+      }
+    }
+
+    const next: Record<string, unknown> = { ...attrs };
+    if (adminNameRaw) {
+      next[options.level.nameField] = adminNameRaw;
+    }
+    if (featUnit) {
+      next["unit"] = featUnit;
+      next["Unit"] = featUnit;
+    }
+    if (featCode) {
+      next["Custom_Unit_Code"] = featCode;
+      next["custom_unit_code"] = featCode;
+    }
+    for (const name of options.fieldNames) {
+      next[name] = sums && Number.isFinite(sums[name]!) ? sums[name]! : 0;
+    }
+    return next;
+  });
+
+  // If still no geometry rows (empty chart + empty boundary), emit pure crime-by-unit rows
+  // so chart apply can still place pies when centroid cache has Unit keys.
+  if (!merged.length && crime.byUnit.length) {
+    merged = crime.byUnit.map((row) => {
+      const next: Record<string, unknown> = { ...row };
+      for (const name of options.fieldNames) {
+        const n = Number(attrGet(row, name));
+        next[name] = Number.isFinite(n) ? n : 0;
+      }
+      return next;
+    });
+  }
+
+  // Always one row per admin name at this level (Division/District/…).
+  // Sum crime across all Units under the same adm* name so Chart centroids
+  // (keyed by adm1_en / adm2_en / …) match Boundary and Chart joins.
+  // Unit-level detail is preserved on Unit/Custom_Unit_Code attributes when unique.
+  {
+    const byAdmin = new Map<string, Record<string, unknown>>();
+    for (const row of merged) {
+      const nameRaw = String(attrGet(row, options.level.nameField) ?? "").trim();
+      const name = normalizePlaceName(nameRaw);
+      const unit = normalizePlaceName(attrGet(row, "unit") ?? attrGet(row, "Unit"));
+      const code = String(
+        attrGet(row, "custom_unit_code") ?? attrGet(row, "Custom_Unit_Code") ?? "",
+      )
+        .trim()
+        .toLowerCase();
+      // Prefer admin name; fall back to unit/code so pure unit rows still emit
+      const key = name || code || unit || `_oid_${byAdmin.size}`;
+      const existing = byAdmin.get(key);
+      if (!existing) {
+        const copy = { ...row };
+        if (nameRaw) copy[options.level.nameField] = nameRaw;
+        byAdmin.set(key, copy);
+        continue;
+      }
+      for (const fname of options.fieldNames) {
+        const a = Number(attrGet(existing, fname)) || 0;
+        const b = Number(attrGet(row, fname)) || 0;
+        existing[fname] = a + b;
+      }
+    }
+    merged = Array.from(byAdmin.values());
+  }
+
+  if (options.crimeFilters?.unit) {
+    const u = options.crimeFilters.unit.trim().toLowerCase();
+    merged = merged.filter((r) => {
+      const unit = normalizeKeyPart(attrGet(r, "unit") ?? attrGet(r, "Unit"));
+      const code = normalizeKeyPart(attrGet(r, "custom_unit_code") ?? attrGet(r, "Custom_Unit_Code"));
+      return unit === u || code === u;
+    });
+  }
+
+  if (options.orderByFields?.length) {
+    const spec = options.orderByFields[0]!;
+    const desc = /\sDESC$/i.test(spec);
+    const field = spec.replace(/\s+(ASC|DESC)$/i, "").trim();
+    merged = [...merged].sort((a, b) => {
+      const av = Number(attrGet(a, field));
+      const bv = Number(attrGet(b, field));
+      const an = Number.isFinite(av) ? av : 0;
+      const bn = Number.isFinite(bv) ? bv : 0;
+      return desc ? bn - an : an - bn;
+    });
+  }
+
+  if (typeof options.num === "number" && options.num > 0) {
+    merged = merged.slice(0, options.num);
+  }
+
+  return merged;
 }
+
+export async function unitsForLevelSelection(options: {
+  map: MapLike;
+  level: AdminLevel;
+  layer: EsriLayer;
+  where?: string;
+  geometry?: unknown | null;
+}): Promise<string[]> {
+  const rows = await queryJoinedAttributes({
+    map: options.map,
+    level: options.level,
+    layer: options.layer,
+    where: options.where,
+    geometry: options.geometry,
+    outFields: ["unit", "custom_unit_code", "Unit", "Custom_Unit_Code", options.level.nameField],
+  });
+  const units = new Set<string>();
+  for (const row of rows) {
+    const u = String(attrGet(row, "unit") ?? attrGet(row, "Unit") ?? "").trim();
+    if (u) units.add(u);
+  }
+  return Array.from(units);
+}
+

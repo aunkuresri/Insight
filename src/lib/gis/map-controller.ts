@@ -1947,11 +1947,31 @@ export class MapController {
       }
     }
 
-    const FeatureLayerMod = await import("@arcgis/core/layers/FeatureLayer.js");
+    const [FeatureLayerMod, PointMod, GraphicMod] = await Promise.all([
+      import("@arcgis/core/layers/FeatureLayer.js"),
+      import("@arcgis/core/geometry/Point.js"),
+      import("@arcgis/core/Graphic.js"),
+    ]);
     const FeatureLayerCtor = (FeatureLayerMod as { default: new (props: unknown) => EsriLayer }).default;
+    const PointCtor = (PointMod as { default: new (props: unknown) => unknown }).default;
+    const GraphicCtor = (GraphicMod as { default: new (props: unknown) => unknown }).default;
+
+    // Build proper Graphic instances with Point geometries (plain objects fail validation)
+    const esriGraphics = graphics.map((g) => {
+      const geom = g.geometry as { x?: number; y?: number; spatialReference?: unknown };
+      const point = new PointCtor({
+        x: Number(geom.x),
+        y: Number(geom.y),
+        spatialReference: geom.spatialReference ?? sampleSr,
+      });
+      return new GraphicCtor({
+        geometry: point,
+        attributes: g.attributes,
+      });
+    });
 
     const client = new FeatureLayerCtor({
-      source: graphics,
+      source: esriGraphics,
       objectIdField: oidField,
       fields,
       geometryType: "point",
@@ -1974,6 +1994,13 @@ export class MapController {
       client.listMode = "hide";
     } catch {
       /* ignore */
+    }
+    // Drop shadow so pies stand out over the basemap / boundary fills
+    try {
+      (client as EsriLayer & { effect?: string }).effect =
+        "drop-shadow(2px, 2px, 5px, rgba(0, 0, 0, 0.45))";
+    } catch {
+      /* optional — not all runtimes support layer.effect */
     }
 
     const originalVisible = layer.visible;
@@ -2027,6 +2054,15 @@ export class MapController {
     layer.renderer = this.modules.jsonUtils.fromJSON(rendererJson);
     // Never leave boundary layers hidden after Apply (basemap-only symptom)
     layer.visible = true;
+    // Soft drop-shadow on Chart layers so pies read against the map
+    try {
+      if (/chart/i.test(layer.title || "")) {
+        (layer as EsriLayer & { effect?: string }).effect =
+          "drop-shadow(2px, 2px, 5px, rgba(0, 0, 0, 0.45))";
+      }
+    } catch {
+      /* optional */
+    }
     // Drop definitionExpression that references fields absent on this layer
     // (e.g. adm2_en on a layer without that field → blank map / query errors).
     try {
