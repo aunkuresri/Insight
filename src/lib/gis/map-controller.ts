@@ -1473,28 +1473,37 @@ export class MapController {
     const existing = this.centroidCache.get(layer.id);
     if (existing && existing.size > 0) return existing;
 
-    // 1) Query the target layer (chart or boundary)
-    let cache = await this.buildCentroidCacheFromLayer(layer, keyField);
+    let cache = new Map<string, { geometry: unknown; attrs: Record<string, unknown>; name: string }>();
 
-    // 2) Chart layers are often empty / non-centroidable — use sibling Boundary layer
-    if (cache.size === 0 && isChartLayer(layer)) {
-      const titleLower = (layer.title || "").trim().toLowerCase();
-      const level = ADMIN_LEVELS.find(
-        (l) =>
-          l.layerTitles.chart.toLowerCase() === titleLower ||
-          (layer.title || "").toLowerCase().includes(l.id),
-      );
-      const boundary = level ? this.findLayer(level.layerTitles.boundary) : null;
+    const titleLower = (layer.title || "").trim().toLowerCase();
+    const level = ADMIN_LEVELS.find(
+      (l) =>
+        l.layerTitles.chart.toLowerCase() === titleLower ||
+        l.layerTitles.boundary.toLowerCase() === titleLower ||
+        (layer.title || "").toLowerCase().includes(l.id),
+    );
+
+    // Chart layers are often empty placeholders. Prefer BOUNDARY centroids so
+    // pie positions match the same admin names used by Boundary crime join.
+    if (isChartLayer(layer) && level) {
+      const boundary = this.findLayer(level.layerTitles.boundary);
       if (boundary) {
         cache = await this.buildCentroidCacheFromLayer(boundary, keyField);
-        // Prefer boundary name field if keyField produced nothing on boundary
-        if (cache.size === 0 && level && level.nameField.toLowerCase() !== keyField.toLowerCase()) {
+        if (cache.size === 0 && level.nameField.toLowerCase() !== keyField.toLowerCase()) {
           cache = await this.buildCentroidCacheFromLayer(boundary, level.nameField);
         }
       }
     }
 
-    // 3) Optional public/chart-locations/{level}.json fallback
+    // Non-chart, or chart fallback when boundary yielded nothing
+    if (cache.size === 0) {
+      cache = await this.buildCentroidCacheFromLayer(layer, keyField);
+    }
+    if (cache.size === 0 && level && level.nameField.toLowerCase() !== keyField.toLowerCase()) {
+      cache = await this.buildCentroidCacheFromLayer(layer, level.nameField);
+    }
+
+    // Optional public/chart-locations/{level}.json fallback
     if (cache.size === 0) {
       const fromJson = await this.loadChartLocationsFromJson(layer, keyField);
       if (fromJson && fromJson.size > 0) cache = fromJson;
@@ -1503,6 +1512,7 @@ export class MapController {
     this.centroidCache.set(layer.id, cache);
     return cache;
   }
+
 
 
 
