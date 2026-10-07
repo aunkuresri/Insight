@@ -1788,7 +1788,8 @@ export class MapController {
     const sampleGeom = (graphics[0] as { geometry?: { spatialReference?: unknown } } | undefined)
       ?.geometry;
 
-    // Scale dependency: prefer web-map layer values, else ADMIN_LEVELS ranges
+    // Client pie layers must draw at every zoom (web-map Chart layers are often
+    // empty placeholders — pies live on this client layer only).
     const titleLower = (layer.title || "").trim().toLowerCase();
     const levelMatch = ADMIN_LEVELS.find(
       (l) =>
@@ -1796,14 +1797,11 @@ export class MapController {
         l.layerTitles.boundary.toLowerCase() === titleLower ||
         (layer.title || "").toLowerCase().includes(l.id),
     );
-    let minScale = Number(layer.minScale);
-    let maxScale = Number(layer.maxScale);
-    if (!Number.isFinite(minScale) || minScale < 0) minScale = 0;
-    if (!Number.isFinite(maxScale) || maxScale < 0) maxScale = 0;
-    if (minScale === 0 && maxScale === 0 && levelMatch) {
-      minScale = levelMatch.minScale;
-      maxScale = levelMatch.maxScale;
-    }
+    // Unrestricted scale so Apply always shows pies (hierarchy is optional UX)
+    let minScale = 0;
+    let maxScale = 0;
+    void levelMatch;
+    void titleLower;
 
     const renderer = this.modules.jsonUtils.fromJSON(rendererJson);
     // Client pie layer is listMode:hide so LayerList structure stays unchanged
@@ -1837,40 +1835,29 @@ export class MapController {
     }
 
     const originalVisible = layer.visible;
-    // Hide the service chart layer (pies draw on client); keep it in the group list
-    layer.visible = false;
-    // Keep group parent visible so charts can draw
+    // Keep the web-map Chart layer ON in the LayerList (groups stay intact).
+    // Chart service layers are often empty placeholders — pies draw on the
+    // client layer (listMode:hide) added on top of the map.
+    layer.visible = true;
     try {
       const parent = (layer as EsriLayer & {
-        parent?: {
-          visible?: boolean;
-          type?: string;
-          layers?: { add?: (l: unknown) => void; remove?: (l: unknown) => void };
-        };
+        parent?: { visible?: boolean; type?: string };
       }).parent;
       if (parent && parent.type === "group") parent.visible = true;
     } catch {
       /* optional */
     }
 
-    // Prefer adding inside the same group as the chart layer (not map root)
-    let added = false;
+    // Always add client pies at the map root (above groups) so they draw.
+    // listMode:hide keeps LayerList structure unchanged.
+    (this.webmap.layers as { add?: (l: unknown) => void }).add?.(client);
     try {
-      const parent = (layer as EsriLayer & {
-        parent?: {
-          type?: string;
-          layers?: { add?: (l: unknown) => void };
-        };
-      }).parent;
-      if (parent?.type === "group" && parent.layers?.add) {
-        parent.layers.add(client);
-        added = true;
-      }
+      // Ensure client layer is loaded and drawn
+      const anyClient = client as EsriLayer & { load?: () => Promise<unknown>; refresh?: () => void };
+      void anyClient.load?.();
+      anyClient.refresh?.();
     } catch {
-      added = false;
-    }
-    if (!added) {
-      (this.webmap.layers as { add?: (l: unknown) => void }).add?.(client);
+      /* optional */
     }
 
     this.joinedChartLayers.set(layer.id, {
