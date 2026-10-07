@@ -45,3 +45,61 @@
   overflow-x: hidden;
   flex-shrink: 0;
 }
+
+/* Selected indicator chips (Smart Symbology) — wrap, no overlap with checklist */
+.selected-fields-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 4px;
+  padding: 8px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: #f8fafc;
+  max-height: 96px;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+
+.field-keyword {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  margin: 0;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in oklab, var(--color-accent) 28%, transparent);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--color-accent) 10%, #ffffff);
+  color: var(--color-accent);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.field-keyword span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.field-keyword calcite-icon {
+  flex-shrink: 0;
+  --calcite-icon-size: 12px;
+}
+
+.field-keyword:hover {
+  background: color-mix(in oklab, var(--color-accent) 18%, #ffffff);
+  border-color: var(--color-accent);
+}
+
+/* Keep checklist below selected chips with clear separation */
+.left-panel .check-list {
+  margin-top: 8px;
+  flex: 1 1 auto;
+  min-height: 120px;
+}
