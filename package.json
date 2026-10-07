@@ -23,7 +23,7 @@
     "format": "prettier --write ."
   },
   "dependencies": {
-    "@arcgis/core": "^4.33.14",
+    "@arcgis/core": "4.34.8",
     "@electric-sql/pglite": "^0.5.4",
     "@esri/calcite-components": "^3.3.3",
     "@hookform/resolvers": "^5.7.0",

@@ -18,7 +18,7 @@ export const APP_CONFIG = {
   defaultAnalyticsGroup: "Crimes",
   rankingRows: 40,
   chartMaxIndicators: 10,
-  arcgisVersion: "4.33",
+  arcgisVersion: "4.34",
 } as const;
 
 export type AppConfig = typeof APP_CONFIG;
