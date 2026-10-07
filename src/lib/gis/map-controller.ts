@@ -1068,31 +1068,12 @@ export class MapController {
       let outFields: string[] | string = options.outFields ?? ["*"];
       let triedStar = outFields === "*" || (Array.isArray(outFields) && outFields.length === 1 && outFields[0] === "*");
 
-      const runPage = async (fields: string[] | string) => {
-        const query: Record<string, unknown> = {
-          where,
-          outFields: fields,
-          returnGeometry: options.returnGeometry ?? false,
-          returnDistinctValues: options.returnDistinctValues ?? false,
-          orderByFields: options.orderByFields,
-          num: take,
-          start,
-        };
-        if (options.returnCentroid) query.returnCentroid = true;
-        if (geometry) {
-          query.geometry = geometry;
-          query.spatialRelationship = "intersects";
-        }
-        return layer.queryFeatures(query);
-      };
-
       // First attempt may fail if outFields lists a field missing on this layer
       // (e.g. adm2_en on a Chart layer) → retry once with "*".
       while (features.length < hardCap) {
         const take = Math.min(pageSize, hardCap - features.length);
         let result: { features?: EsriFeature[]; exceededTransferLimit?: boolean };
         try {
-          // rebuild query with current start/take via inline (runPage closes over take/start)
           const query: Record<string, unknown> = {
             where,
             outFields,
