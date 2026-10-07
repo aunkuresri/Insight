@@ -1693,24 +1693,70 @@ export class MapController {
     const cache = await this.ensureCentroidCache(layer, keyField);
     const oidField = layer.objectIdField || "OBJECTID";
 
+    const hasField = (row: Record<string, unknown> | undefined, field: string): boolean => {
+      if (!row || !field) return false;
+      if (field in row) return true;
+      const lower = field.toLowerCase();
+      return Object.keys(row).some((k) => k.toLowerCase() === lower);
+    };
+
+    /** Prefer joined crime row; fall back to geometry attrs (admin indicators). */
+    const valueOf = (
+      hit: Record<string, unknown> | undefined,
+      attrs: Record<string, unknown>,
+      field: string,
+    ): number => {
+      if (hit && hasField(hit, field)) return attrNum(hit, field);
+      return attrNum(attrs, field);
+    };
+
+    const lookupHit = (
+      name: string,
+      attrs: Record<string, unknown>,
+    ): Record<string, unknown> | undefined => {
+      const keys = [
+        name,
+        attrs[keyField],
+        attrs["Unit"],
+        attrs["unit"],
+        attrs["Custom_Unit_Code"],
+        attrs["custom_unit_code"],
+        attrs["adm1_en"],
+        attrs["adm2_en"],
+        attrs["adm3_en"],
+        attrs["adm4_en"],
+      ];
+      for (const k of keys) {
+        const nk = this.normPlace(k);
+        if (!nk) continue;
+        const hit = byKey.get(nk);
+        if (hit) return hit;
+      }
+      return undefined;
+    };
+
     const graphics: unknown[] = [];
     const sizeValues: number[] = [];
     let oid = 1;
     for (const { geometry, attrs, name } of cache.values()) {
-      const hit = byKey.get(this.normPlace(name));
+      const hit = lookupHit(name, attrs);
       const merged: Record<string, unknown> = { ...attrs, [oidField]: oid++ };
       for (const vf of valueFields) {
-        merged[vf] = attrNum(hit, vf);
+        merged[vf] = valueOf(hit, attrs, vf);
       }
       merged[keyField] = name;
 
-      // Baked numeric size — reliable for pieChart size visual variable on client layers
-      const chartSize = sizeOf(hit);
+      // Baked numeric size from merged values (crime join + admin attrs)
+      let chartSize = 0;
+      if (sizeFieldHint && hasField(merged, sizeFieldHint)) {
+        chartSize = attrNum(merged, sizeFieldHint);
+      } else {
+        for (const vf of valueFields) chartSize += attrNum(merged, vf);
+      }
       merged.__chart_size__ = chartSize;
 
-      // Skip empty pies (no slice data)
-      const hasSlice = valueFields.some((vf) => attrNum(hit, vf) > 0);
-      if (!hasSlice && chartSize <= 0) continue;
+      // Skip empty pies (no slice data on joined OR geometry attributes)
+      const hasSlice = valueFields.some((vf) => attrNum(merged, vf) > 0);
       if (!hasSlice) continue;
 
       sizeValues.push(chartSize);
