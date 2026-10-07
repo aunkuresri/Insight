@@ -994,9 +994,14 @@ export const useAppStore = create<AppState>((set, get) => ({
               resolveKey("adm3_en") ||
               resolveKey("adm4_en") ||
               levelMatch.nameField;
-            // Crime-only charts: prefer Unit
-            if (hasCrime && !hasAdmin) {
-              keyField = resolveKey("unit") || resolveKey("Unit") || keyField;
+            // Crime charts: prefer admin name field so pies match centroids
+            // (adm1_en / adm2_en / …). Unit still indexed from rows for unit-level.
+            if (hasCrime) {
+              keyField =
+                resolveKey(levelMatch.nameField) ||
+                resolveKey("unit") ||
+                resolveKey("Unit") ||
+                keyField;
             }
             await map.applyJoinedChartRenderer({
               layer,
