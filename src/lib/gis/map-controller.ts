@@ -1857,9 +1857,9 @@ export class MapController {
     const renderer = JSON.parse(JSON.stringify(rendererJson)) as EsriRenderer;
     const minS = Math.min(...sizeValues);
     const maxS = Math.max(...sizeValues);
-    const vv = (renderer as { visualVariables?: Array<Record<string, unknown>> }).visualVariables;
-    if (Array.isArray(vv)) {
-      for (const v of vv) {
+    const sizeVars = (renderer as { visualVariables?: Array<Record<string, unknown>> }).visualVariables;
+    if (Array.isArray(sizeVars)) {
+      for (const v of sizeVars) {
         if (String(v.type ?? "").toLowerCase().includes("size") || v.field || v.valueExpression) {
           v.field = "__chart_size__";
           delete v.valueExpression;
