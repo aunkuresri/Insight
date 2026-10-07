@@ -909,33 +909,55 @@ export const useAppStore = create<AppState>((set, get) => ({
             crimeNames.push(sizeName);
           }
           try {
+            // Same join path as Boundary symbology: always use BOUNDARY geometry
+            // (Chart layers are often empty placeholders). queryJoinedCrimeAttributes
+            // rolls Crime_Data up to admin names via Custom_Unit_Code.
+            const boundaryLayer =
+              map.findLayer(levelMatch.layerTitles.boundary) ?? layer;
             const crimeRows = await queryJoinedCrimeAttributes({
               map,
               level: levelMatch,
-              layer,
+              layer: boundaryLayer,
               fieldNames: crimeNames,
               where: "1=1",
               crimeFilters,
             });
-            // Crime_Data joins on Unit only; admin indicators stay on adm* rows
-            const unitOf = (row: Record<string, unknown>) =>
-              String(attrValue(row, "unit") ?? attrValue(row, "Unit") ?? "")
-                .trim()
-                .toLowerCase();
-            const crimeByUnit = new Map<string, Record<string, unknown>>();
-            for (const row of crimeRows) {
-              const u = unitOf(row);
-              if (u) crimeByUnit.set(u, row);
-            }
 
-            if (hasAdmin && rows.length) {
-              rows = rows.map((row) => {
-                const u = unitOf(row);
-                const crime = u ? crimeByUnit.get(u) : undefined;
-                return crime ? { ...row, ...crime } : row;
-              });
-            } else if (crimeRows.length) {
-              rows = crimeRows;
+            const norm = (v: unknown) =>
+              String(v ?? "")
+                .trim()
+                .toLowerCase()
+                .replace(/\s+/g, " ")
+                .replace(/\bbarishal\b/g, "barisal")
+                .replace(/\bchattogram\b/g, "chittagong");
+
+            const adminKey = (row: Record<string, unknown>) =>
+              norm(
+                attrValue(row, levelMatch.nameField) ??
+                  attrValue(row, "adm1_en") ??
+                  attrValue(row, "adm2_en") ??
+                  attrValue(row, "adm3_en") ??
+                  attrValue(row, "adm4_en") ??
+                  attrValue(row, "Unit") ??
+                  attrValue(row, "unit"),
+              );
+
+            if (crimeRows.length) {
+              if (hasAdmin && rows.length) {
+                // Merge admin indicator attrs onto crime rows by admin name
+                const adminByName = new Map<string, Record<string, unknown>>();
+                for (const row of rows) {
+                  const k = adminKey(row);
+                  if (k) adminByName.set(k, row);
+                }
+                rows = crimeRows.map((cr) => {
+                  const k = adminKey(cr);
+                  const admin = k ? adminByName.get(k) : undefined;
+                  return admin ? { ...admin, ...cr } : { ...cr };
+                });
+              } else {
+                rows = crimeRows;
+              }
             }
           } catch (e) {
             console.warn("[symbology] Crime_Data join failed", layer.title, e);
