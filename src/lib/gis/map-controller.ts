@@ -1329,20 +1329,21 @@ export class MapController {
     }
     for (const [, entry] of this.joinedChartLayers) {
       try {
+        const parent = (entry.layer as EsriLayer & {
+          parent?: { layers?: { remove?: (l: unknown) => void } };
+        }).parent;
+        parent?.layers?.remove?.(entry.layer);
+      } catch {
+        /* ignore */
+      }
+      try {
         (this.webmap.layers as { remove?: (l: unknown) => void }).remove?.(entry.layer);
       } catch {
         /* ignore */
       }
       try {
         const orig = this.findLayerById(entry.originalId);
-        if (orig) {
-          orig.visible = entry.originalVisible;
-          try {
-            (orig as EsriLayer & { listMode?: string }).listMode = "show";
-          } catch {
-            /* optional */
-          }
-        }
+        if (orig) orig.visible = entry.originalVisible;
       } catch {
         /* ignore */
       }
@@ -1787,8 +1788,7 @@ export class MapController {
     const sampleGeom = (graphics[0] as { geometry?: { spatialReference?: unknown } } | undefined)
       ?.geometry;
 
-    // Scale dependency: ALWAYS use ADMIN_LEVELS ranges for client pie layers
-    // (web-map Chart layer min/maxScale often hide pies at the current zoom).
+    // Scale dependency: prefer web-map layer values, else ADMIN_LEVELS ranges
     const titleLower = (layer.title || "").trim().toLowerCase();
     const levelMatch = ADMIN_LEVELS.find(
       (l) =>
@@ -1796,21 +1796,18 @@ export class MapController {
         l.layerTitles.boundary.toLowerCase() === titleLower ||
         (layer.title || "").toLowerCase().includes(l.id),
     );
-    let minScale = levelMatch ? levelMatch.minScale : 0;
-    let maxScale = levelMatch ? levelMatch.maxScale : 0;
-    // Ensure the level that matches the current view scale is visible
-    const viewScale = Number(this.view?.scale) || 0;
-    if (viewScale > 0 && levelMatch) {
-      const minOk = minScale === 0 || viewScale <= minScale;
-      const maxOk = maxScale === 0 || viewScale >= maxScale;
-      if (!minOk || !maxOk) {
-        // Expand just enough so this applied level draws at the current zoom
-        if (minScale > 0 && viewScale > minScale) minScale = 0;
-        if (maxScale > 0 && viewScale < maxScale) maxScale = 0;
-      }
+    let minScale = Number(layer.minScale);
+    let maxScale = Number(layer.maxScale);
+    if (!Number.isFinite(minScale) || minScale < 0) minScale = 0;
+    if (!Number.isFinite(maxScale) || maxScale < 0) maxScale = 0;
+    if (minScale === 0 && maxScale === 0 && levelMatch) {
+      minScale = levelMatch.minScale;
+      maxScale = levelMatch.maxScale;
     }
 
     const renderer = this.modules.jsonUtils.fromJSON(rendererJson);
+    // Client pie layer is listMode:hide so LayerList structure stays unchanged
+    // (chart layers remain inside their Division/District/… groups).
     const client = new FeatureLayer({
       source: graphics,
       objectIdField: oidField,
@@ -1820,9 +1817,8 @@ export class MapController {
         sampleGeom?.spatialReference ??
         (this.view as { spatialReference?: unknown } | null)?.spatialReference,
       renderer,
-      // Same title as web-map chart layer so LayerList shows the active pies
-      title: layer.title || "Chart",
-      listMode: "show",
+      title: `${layer.title || "Chart"} (data)`,
+      listMode: "hide",
       visible: true,
       popupEnabled: true,
       outFields: ["*"],
@@ -1835,28 +1831,48 @@ export class MapController {
       client.minScale = minScale;
       client.maxScale = maxScale;
       client.visible = true;
-      client.listMode = "show";
+      client.listMode = "hide";
     } catch {
       /* ignore */
     }
 
     const originalVisible = layer.visible;
-    // Hide the empty web-map chart layer; show client pies instead
+    // Hide the service chart layer (pies draw on client); keep it in the group list
     layer.visible = false;
-    try {
-      (layer as EsriLayer & { listMode?: string }).listMode = "hide";
-    } catch {
-      /* optional */
-    }
     // Keep group parent visible so charts can draw
     try {
-      const parent = (layer as EsriLayer & { parent?: { visible?: boolean; type?: string } }).parent;
+      const parent = (layer as EsriLayer & {
+        parent?: {
+          visible?: boolean;
+          type?: string;
+          layers?: { add?: (l: unknown) => void; remove?: (l: unknown) => void };
+        };
+      }).parent;
       if (parent && parent.type === "group") parent.visible = true;
     } catch {
       /* optional */
     }
 
-    (this.webmap.layers as { add?: (l: unknown) => void }).add?.(client);
+    // Prefer adding inside the same group as the chart layer (not map root)
+    let added = false;
+    try {
+      const parent = (layer as EsriLayer & {
+        parent?: {
+          type?: string;
+          layers?: { add?: (l: unknown) => void };
+        };
+      }).parent;
+      if (parent?.type === "group" && parent.layers?.add) {
+        parent.layers.add(client);
+        added = true;
+      }
+    } catch {
+      added = false;
+    }
+    if (!added) {
+      (this.webmap.layers as { add?: (l: unknown) => void }).add?.(client);
+    }
+
     this.joinedChartLayers.set(layer.id, {
       layer: client,
       originalId: layer.id,
