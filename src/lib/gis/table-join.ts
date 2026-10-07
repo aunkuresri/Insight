@@ -646,46 +646,106 @@ export async function queryJoinedCrimeAttributes(options: {
     return any ? sums : null;
   };
 
-  const layerFeatures = await options.map.queryAttributes(options.layer, {
+  // Chart layers are often empty placeholders — join against Boundary geometry instead.
+  let layerFeatures = await options.map.queryAttributes(options.layer, {
     where: options.where || options.layer.definitionExpression || "1=1",
     outFields: ["*"],
     returnGeometry: false,
     geometry: options.geometry,
     num: 50_000,
   });
+  if (!layerFeatures.length) {
+    try {
+      const boundary = options.map.findLayer(options.level.layerTitles.boundary);
+      if (boundary) {
+        layerFeatures = await options.map.queryAttributes(boundary, {
+          where: "1=1",
+          outFields: ["*"],
+          returnGeometry: false,
+          geometry: options.geometry,
+          num: 50_000,
+        });
+      }
+    } catch {
+      /* boundary optional */
+    }
+  }
 
-  // Crime_Data → geometry join on Unit field ONLY (per product rule).
+  // Crime_Data → geometry: match Unit first, then roll up by admin name via
+  // Custom_Unit_Code / Unit lists (codesByAdminName / unitsByAdminName).
   let merged = layerFeatures.map((f) => {
     const attrs = { ...(f.attributes ?? {}) };
     const featUnit = String(attrGet(attrs, "unit") ?? attrGet(attrs, "Unit") ?? "").trim();
+    const featCode = String(
+      attrGet(attrs, "Custom_Unit_Code") ?? attrGet(attrs, "custom_unit_code") ?? "",
+    ).trim();
     const adminNameRaw = String(attrGet(attrs, options.level.nameField) ?? "").trim();
+    const adminNorm = normalizePlaceName(adminNameRaw);
 
-    let hit: Record<string, unknown> | null = null;
-    if (featUnit) {
-      hit =
+    let sums: Record<string, number> | null = null;
+
+    // 1) Direct unit / code match (Crime_Data is by Unit)
+    if (featCode && byCode.has(featCode.toLowerCase())) {
+      const row = byCode.get(featCode.toLowerCase())!;
+      sums = {};
+      for (const name of options.fieldNames) {
+        const n = Number(attrGet(row, name));
+        sums[name] = Number.isFinite(n) ? n : 0;
+      }
+    } else if (featUnit) {
+      const row =
         byUnitName.get(featUnit.toLowerCase()) ||
         byUnitName.get(normalizePlaceName(featUnit)) ||
         null;
+      if (row) {
+        sums = {};
+        for (const name of options.fieldNames) {
+          const n = Number(attrGet(row, name));
+          sums[name] = Number.isFinite(n) ? n : 0;
+        }
+      }
+    }
+
+    // 2) Admin-name rollup (Division/District/… charts): sum all units under this name
+    if (!sums && adminNorm) {
+      const codes = codesByAdminName.get(adminNorm) || codesByAdminName.get(adminNameRaw.toLowerCase());
+      if (codes?.length) sums = sumCrimeForCodes(codes);
+      if (!sums) {
+        const units = unitsByAdminName.get(adminNorm) || unitsByAdminName.get(adminNameRaw.toLowerCase());
+        if (units?.length) sums = sumCrimeForUnits(units);
+      }
     }
 
     const next: Record<string, unknown> = { ...attrs };
-    if (adminNameRaw && !attrGet(next, options.level.nameField)) {
+    if (adminNameRaw) {
       next[options.level.nameField] = adminNameRaw;
     }
     if (featUnit) {
       next["unit"] = featUnit;
       next["Unit"] = featUnit;
     }
+    if (featCode) {
+      next["Custom_Unit_Code"] = featCode;
+      next["custom_unit_code"] = featCode;
+    }
     for (const name of options.fieldNames) {
-      if (hit) {
-        const n = Number(attrGet(hit, name));
-        next[name] = Number.isFinite(n) ? n : 0;
-      } else {
-        next[name] = 0;
-      }
+      next[name] = sums && Number.isFinite(sums[name]!) ? sums[name]! : 0;
     }
     return next;
   });
+
+  // If still no geometry rows (empty chart + empty boundary), emit pure crime-by-unit rows
+  // so chart apply can still place pies when centroid cache has Unit keys.
+  if (!merged.length && crime.byUnit.length) {
+    merged = crime.byUnit.map((row) => {
+      const next: Record<string, unknown> = { ...row };
+      for (const name of options.fieldNames) {
+        const n = Number(attrGet(row, name));
+        next[name] = Number.isFinite(n) ? n : 0;
+      }
+      return next;
+    });
+  }
 
   // Keep one row per unit when geometry has unit / custom_unit_code (Division = 16
   // unit polygons). Collapsing to adm1_en alone breaks Chart join (crime is by unit).
