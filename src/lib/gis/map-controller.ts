@@ -1787,7 +1787,8 @@ export class MapController {
     const sampleGeom = (graphics[0] as { geometry?: { spatialReference?: unknown } } | undefined)
       ?.geometry;
 
-    // Scale dependency: prefer web-map layer values, else ADMIN_LEVELS ranges
+    // Scale dependency: ALWAYS use ADMIN_LEVELS ranges for client pie layers
+    // (web-map Chart layer min/maxScale often hide pies at the current zoom).
     const titleLower = (layer.title || "").trim().toLowerCase();
     const levelMatch = ADMIN_LEVELS.find(
       (l) =>
@@ -1795,13 +1796,18 @@ export class MapController {
         l.layerTitles.boundary.toLowerCase() === titleLower ||
         (layer.title || "").toLowerCase().includes(l.id),
     );
-    let minScale = Number(layer.minScale);
-    let maxScale = Number(layer.maxScale);
-    if (!Number.isFinite(minScale) || minScale < 0) minScale = 0;
-    if (!Number.isFinite(maxScale) || maxScale < 0) maxScale = 0;
-    if (minScale === 0 && maxScale === 0 && levelMatch) {
-      minScale = levelMatch.minScale;
-      maxScale = levelMatch.maxScale;
+    let minScale = levelMatch ? levelMatch.minScale : 0;
+    let maxScale = levelMatch ? levelMatch.maxScale : 0;
+    // Ensure the level that matches the current view scale is visible
+    const viewScale = Number(this.view?.scale) || 0;
+    if (viewScale > 0 && levelMatch) {
+      const minOk = minScale === 0 || viewScale <= minScale;
+      const maxOk = maxScale === 0 || viewScale >= maxScale;
+      if (!minOk || !maxOk) {
+        // Expand just enough so this applied level draws at the current zoom
+        if (minScale > 0 && viewScale > minScale) minScale = 0;
+        if (maxScale > 0 && viewScale < maxScale) maxScale = 0;
+      }
     }
 
     const renderer = this.modules.jsonUtils.fromJSON(rendererJson);
@@ -1810,7 +1816,9 @@ export class MapController {
       objectIdField: oidField,
       fields,
       geometryType: "point",
-      spatialReference: sampleGeom?.spatialReference,
+      spatialReference:
+        sampleGeom?.spatialReference ??
+        (this.view as { spatialReference?: unknown } | null)?.spatialReference,
       renderer,
       // Same title as web-map chart layer so LayerList shows the active pies
       title: layer.title || "Chart",
