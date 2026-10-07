@@ -1906,17 +1906,28 @@ export class MapController {
       graphics[0]?.geometry?.spatialReference ??
       viewSr;
 
-    // Client pie layers must draw at every zoom (web-map Chart layers are often
-    // empty placeholders — pies live on this client layer only).
+    // Match web-map Chart layer / ADMIN_LEVELS scale ranges so only the
+    // current zoom level's pies draw (Division → District → Upazila → Union).
     const titleLower = (layer.title || "").trim().toLowerCase();
     const levelForScale = ADMIN_LEVELS.find(
       (l) =>
         l.layerTitles.chart.toLowerCase() === titleLower ||
         (layer.title || "").toLowerCase().includes(l.id),
     );
-    // Unrestricted scale so pies always draw; scale visibility is handled by web-map groups.
-    const minScale = 0;
-    const maxScale = 0;
+    // Prefer the service layer's own scale; fall back to ADMIN_LEVELS config.
+    let minScale =
+      typeof layer.minScale === "number" && layer.minScale > 0
+        ? layer.minScale
+        : (levelForScale?.minScale ?? 0);
+    let maxScale =
+      typeof layer.maxScale === "number" && layer.maxScale > 0
+        ? layer.maxScale
+        : (levelForScale?.maxScale ?? 0);
+    // If both still zero, use level config even when values are 0 (no limit)
+    if (minScale === 0 && maxScale === 0 && levelForScale) {
+      minScale = levelForScale.minScale ?? 0;
+      maxScale = levelForScale.maxScale ?? 0;
+    }
 
     // Remove previous client layer for this chart
     const prev = this.joinedChartLayers.get(layer.id);
