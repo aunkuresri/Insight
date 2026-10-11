@@ -10,6 +10,13 @@
  * - Boundary + Chart updated by place-name join
  * - Optional *_S100 scale columns written when present in CSV and on layer
  *
+ * Inside rule (default-on, no UI change):
+ * When the CSV is applied at Union level (adm4_en), the same indicator values are
+ * automatically dissolved (SUM) and written to parent levels:
+ *   adm3_en → Upazila, adm2_en → District, adm1_en → Division
+ * Parent names come from CSV columns when present, otherwise from matched Union
+ * feature attributes. Same Append / Replace mode is used at every level.
+ *
  * Important: never put "OBJECTID" in query outFields when the service field is
  * "objectid" — ArcGIS returns: Field name 'OBJECTID' does not exist.
  */
@@ -49,6 +56,9 @@ const SYSTEM_FIELDS = new Set([
 ]);
 
 const PROTECTED = new Set<string>([...JOIN_KEYS, ...SYSTEM_FIELDS]);
+
+/** Parent levels to dissolve into when writing Union CSV (order: finest → coarsest). */
+const PARENT_LEVELS: AdminLevelId[] = ["upazila", "district", "division"];
 
 function errorMessage(err: unknown, fallback: string): string {
   if (err instanceof Error && err.message) return err.message;
@@ -222,7 +232,293 @@ async function buildUpdatesForLayer(options: {
 }
 
 /**
+ * Apply one admin level (Boundary + optional Chart) from a pre-built csvByKey map.
+ * Used for both the primary level and dissolved parent levels.
+ */
+async function applyLevelFromCsvByKey(options: {
+  levelId: AdminLevelId;
+  fieldIds: string[];
+  mode: UpdateMode;
+  tableHeaders: string[];
+  csvByKey: Map<string, Record<string, string>>;
+  map: NonNullable<ReturnType<typeof getMapController>>;
+}): Promise<{ matched: number; updated: number; skipped: number; errors: string[] }> {
+  const { levelId, fieldIds, mode, tableHeaders, csvByKey, map } = options;
+  const level = getAdminLevel(levelId);
+  const boundary = map.findLayer(level.layerTitles.boundary);
+  if (!boundary) {
+    return {
+      matched: 0,
+      updated: 0,
+      skipped: 0,
+      errors: [`Layer "${level.layerTitles.boundary}" was not found in the web map.`],
+    };
+  }
+
+  const schema = map.schemaOf(boundary);
+  const oidField = oidFieldFromSchema(schema, boundary);
+  try {
+    (boundary as { objectIdField?: string }).objectIdField = oidField;
+  } catch {
+    /* ignore */
+  }
+
+  const nameField =
+    resolveFieldName(schema, level.nameField) ??
+    resolveFieldName(schema, level.codeField) ??
+    level.nameField;
+
+  const { fieldMap } = buildFieldMap(schema, fieldIds, tableHeaders);
+  if (!fieldMap.length) {
+    return {
+      matched: 0,
+      updated: 0,
+      skipped: 0,
+      errors: [`No matching indicator fields on ${level.label} layer.`],
+    };
+  }
+
+  let boundaryResult;
+  try {
+    boundaryResult = await buildUpdatesForLayer({
+      layer: boundary,
+      schema,
+      nameField,
+      oidField,
+      fieldMap,
+      csvByKey,
+      mode,
+      map,
+    });
+  } catch (err) {
+    return {
+      matched: 0,
+      updated: 0,
+      skipped: 0,
+      errors: [errorMessage(err, `Failed to query layer "${boundary.title}".`)],
+    };
+  }
+
+  type Job = { layer: EsriLayer; updates: Array<{ attributes: Record<string, unknown> }> };
+  const jobs: Job[] = [];
+  if (boundaryResult.updates.length) {
+    jobs.push({ layer: boundary, updates: boundaryResult.updates });
+  }
+
+  const chart = map.findLayer(level.layerTitles.chart);
+  if (chart) {
+    try {
+      const chartSchema = map.schemaOf(chart);
+      const chartOid = oidFieldFromSchema(chartSchema, chart);
+      try {
+        (chart as { objectIdField?: string }).objectIdField = chartOid;
+      } catch {
+        /* ignore */
+      }
+      const chartName =
+        resolveFieldName(chartSchema, level.nameField) ??
+        resolveFieldName(chartSchema, level.codeField) ??
+        nameField;
+
+      const chartFieldMap: FieldMapEntry[] = [];
+      for (const entry of fieldMap) {
+        const chartField =
+          resolveFieldName(chartSchema, entry.serviceName) ??
+          resolveFieldName(chartSchema, entry.catalogId);
+        if (!chartField || PROTECTED.has(chartField.toLowerCase())) continue;
+        chartFieldMap.push({ ...entry, serviceName: chartField });
+      }
+
+      if (chartFieldMap.length) {
+        const chartResult = await buildUpdatesForLayer({
+          layer: chart,
+          schema: chartSchema,
+          nameField: chartName,
+          oidField: chartOid,
+          fieldMap: chartFieldMap,
+          csvByKey,
+          mode,
+          map,
+        });
+        if (chartResult.updates.length) {
+          jobs.push({ layer: chart, updates: chartResult.updates });
+        }
+      }
+    } catch {
+      /* chart optional */
+    }
+  }
+
+  let updated = 0;
+  const layerErrors: string[] = [];
+
+  for (const job of jobs) {
+    try {
+      const result = await map.applyEdits(job.layer, job.updates);
+      updated = Math.max(updated, result.updated);
+    } catch (err) {
+      layerErrors.push(`${job.layer.title}: ${errorMessage(err, "edit failed")}`);
+    }
+  }
+
+  try {
+    for (const job of jobs) {
+      (job.layer as { refresh?: () => void }).refresh?.();
+    }
+  } catch {
+    /* optional */
+  }
+
+  return {
+    matched: boundaryResult.matched,
+    updated,
+    skipped: boundaryResult.skipped,
+    errors: layerErrors,
+  };
+}
+
+/**
+ * Build dissolved parent tables from Union-level CSV rows.
+ * Prefers parent name columns in the CSV; falls back to Union feature attributes.
+ * Numeric indicator fields are SUMmed.
+ */
+async function buildDissolvedParentMaps(options: {
+  table: CsvTable;
+  joinHeader: string;
+  fieldMap: FieldMapEntry[];
+  map: NonNullable<ReturnType<typeof getMapController>>;
+  unionLevel: ReturnType<typeof getAdminLevel>;
+}): Promise<{
+  byLevel: Map<AdminLevelId, Map<string, Record<string, string>>>;
+  parentsFromCsv: boolean;
+}> {
+  const { table, joinHeader, fieldMap, map, unionLevel } = options;
+
+  const parentHeaders: Partial<Record<AdminLevelId, string | null>> = {
+    upazila: findHeader(table.headers, ["adm3_en", "Upazila", "upazila"]),
+    district: findHeader(table.headers, ["adm2_en", "District", "district"]),
+    division: findHeader(table.headers, ["adm1_en", "Division", "division"]),
+  };
+  const parentsFromCsv = Boolean(
+    parentHeaders.upazila || parentHeaders.district || parentHeaders.division,
+  );
+
+  // Aggregate maps: levelId → (lowered parent name → summed numeric row as strings)
+  const byLevel = new Map<AdminLevelId, Map<string, Record<string, string>>>();
+  for (const pid of PARENT_LEVELS) {
+    byLevel.set(pid, new Map());
+  }
+
+  // If any parent column is missing from CSV, load Union features once for attribute lookup.
+  let unionAttrsByKey: Map<string, Record<string, unknown>> | null = null;
+  if (!parentsFromCsv || !parentHeaders.upazila || !parentHeaders.district || !parentHeaders.division) {
+    const boundary = map.findLayer(unionLevel.layerTitles.boundary);
+    if (boundary) {
+      const schema = map.schemaOf(boundary);
+      const nameField =
+        resolveFieldName(schema, unionLevel.nameField) ??
+        resolveFieldName(schema, unionLevel.codeField) ??
+        unionLevel.nameField;
+      const parentFields = ["adm1_en", "adm2_en", "adm3_en"]
+        .map((f) => resolveFieldName(schema, f) ?? f)
+        .filter(Boolean);
+      const outFields = Array.from(new Set([nameField, ...parentFields]));
+      try {
+        const features = await map.queryAttributes(boundary, {
+          where: "1=1",
+          outFields,
+          returnGeometry: false,
+          num: 50_000,
+        });
+        unionAttrsByKey = new Map();
+        for (const feature of features) {
+          const attrs = feature.attributes ?? {};
+          const key = String(attrGet(attrs, nameField) ?? "")
+            .trim()
+            .toLowerCase();
+          if (key) unionAttrsByKey.set(key, attrs);
+        }
+      } catch {
+        unionAttrsByKey = null;
+      }
+    }
+  }
+
+  const accumulate = (
+    levelId: AdminLevelId,
+    parentName: string,
+    fieldValues: Record<string, number>,
+  ) => {
+    const key = parentName.trim().toLowerCase();
+    if (!key) return;
+    const mapForLevel = byLevel.get(levelId)!;
+    let row = mapForLevel.get(key);
+    if (!row) {
+      // Seed with a synthetic join column so buildUpdatesForLayer can match on nameField
+      const level = getAdminLevel(levelId);
+      row = { [level.nameField]: parentName.trim() };
+      // Also set common aliases so findHeader / join still works if nameField differs
+      row["adm3_en"] = levelId === "upazila" ? parentName.trim() : row["adm3_en"] ?? "";
+      row["adm2_en"] = levelId === "district" ? parentName.trim() : row["adm2_en"] ?? "";
+      row["adm1_en"] = levelId === "division" ? parentName.trim() : row["adm1_en"] ?? "";
+      mapForLevel.set(key, row);
+    }
+    for (const [header, num] of Object.entries(fieldValues)) {
+      const prev = parseNumber(row[header] ?? "");
+      row[header] = String((prev ?? 0) + num);
+    }
+  };
+
+  for (const csvRow of table.rows) {
+    const unionKey = String(csvRow[joinHeader] ?? "")
+      .trim()
+      .toLowerCase();
+    if (!unionKey) continue;
+
+    // Collect numeric values for this CSV row (only fields in fieldMap)
+    const fieldValues: Record<string, number> = {};
+    let hasAny = false;
+    for (const { csvHeader } of fieldMap) {
+      const n = parseNumber(csvRow[csvHeader] ?? "");
+      if (n == null) continue;
+      fieldValues[csvHeader] = n;
+      hasAny = true;
+    }
+    if (!hasAny) continue;
+
+    const layerAttrs = unionAttrsByKey?.get(unionKey);
+
+    const resolveParent = (
+      levelId: AdminLevelId,
+      admField: string,
+      csvHeader: string | null | undefined,
+    ): string => {
+      if (csvHeader) {
+        const fromCsv = String(csvRow[csvHeader] ?? "").trim();
+        if (fromCsv) return fromCsv;
+      }
+      if (layerAttrs) {
+        const fromLayer = attrGet(layerAttrs, admField);
+        if (fromLayer != null && String(fromLayer).trim()) return String(fromLayer).trim();
+      }
+      return "";
+    };
+
+    const upz = resolveParent("upazila", "adm3_en", parentHeaders.upazila);
+    const dist = resolveParent("district", "adm2_en", parentHeaders.district);
+    const div = resolveParent("division", "adm1_en", parentHeaders.division);
+
+    if (upz) accumulate("upazila", upz, fieldValues);
+    if (dist) accumulate("district", dist, fieldValues);
+    if (div) accumulate("division", div, fieldValues);
+  }
+
+  return { byLevel, parentsFromCsv };
+}
+
+/**
  * Apply CSV attribute values to Boundary (+ Chart) layers for one admin level.
+ * When level is Union, also dissolves and writes to Upazila / District / Division.
  */
 export async function applyCsvUpdates(options: {
   levelId: AdminLevelId;
@@ -300,109 +596,93 @@ export async function applyCsvUpdates(options: {
     throw new Error("No valid join keys found in the CSV.");
   }
 
-  let boundaryResult;
-  try {
-    boundaryResult = await buildUpdatesForLayer({
-      layer: boundary,
-      schema,
-      nameField,
-      oidField,
-      fieldMap,
-      csvByKey,
-      mode,
-      map,
-    });
-  } catch (err) {
-    throw new Error(errorMessage(err, `Failed to query layer "${boundary.title}".`));
-  }
+  // --- Primary level write (existing behaviour) ---
+  const primary = await applyLevelFromCsvByKey({
+    levelId,
+    fieldIds,
+    mode,
+    tableHeaders: table.headers,
+    csvByKey,
+    map,
+  });
 
-  if (!boundaryResult.updates.length) {
-    return {
-      matched: boundaryResult.matched,
-      updated: 0,
-      skipped: boundaryResult.skipped,
-      message: `Matched ${boundaryResult.matched} row(s) but no numeric field values could be applied. Check join names and numeric columns.`,
-    };
-  }
-
-  type Job = { layer: EsriLayer; updates: Array<{ attributes: Record<string, unknown> }> };
-  const jobs: Job[] = [{ layer: boundary, updates: boundaryResult.updates }];
-
-  const chart = map.findLayer(level.layerTitles.chart);
-  if (chart) {
-    try {
-      const chartSchema = map.schemaOf(chart);
-      const chartOid = oidFieldFromSchema(chartSchema, chart);
-      try {
-        (chart as { objectIdField?: string }).objectIdField = chartOid;
-      } catch {
-        /* ignore */
-      }
-      const chartName =
-        resolveFieldName(chartSchema, level.nameField) ??
-        resolveFieldName(chartSchema, level.codeField) ??
-        nameField;
-
-      const chartFieldMap: FieldMapEntry[] = [];
-      for (const entry of fieldMap) {
-        const chartField =
-          resolveFieldName(chartSchema, entry.serviceName) ??
-          resolveFieldName(chartSchema, entry.catalogId);
-        if (!chartField || PROTECTED.has(chartField.toLowerCase())) continue;
-        chartFieldMap.push({ ...entry, serviceName: chartField });
-      }
-
-      if (chartFieldMap.length) {
-        const chartResult = await buildUpdatesForLayer({
-          layer: chart,
-          schema: chartSchema,
-          nameField: chartName,
-          oidField: chartOid,
-          fieldMap: chartFieldMap,
-          csvByKey,
-          mode,
-          map,
-        });
-        if (chartResult.updates.length) {
-          jobs.push({ layer: chart, updates: chartResult.updates });
-        }
-      }
-    } catch {
-      /* chart optional */
-    }
-  }
-
-  let updated = 0;
-  const layerErrors: string[] = [];
-
-  for (const job of jobs) {
-    try {
-      const result = await map.applyEdits(job.layer, job.updates);
-      updated = Math.max(updated, result.updated);
-    } catch (err) {
-      layerErrors.push(`${job.layer.title}: ${errorMessage(err, "edit failed")}`);
-    }
-  }
-
-  if (!updated && layerErrors.length) {
+  if (!primary.updated && primary.errors.length && levelId !== "union") {
     throw new Error(
-      `Could not write edits. ${layerErrors.join(" · ")} Ensure the hosted feature layer allows Update, and that you are signed in to ArcGIS with edit privileges if required.`,
+      `Could not write edits. ${primary.errors.join(" · ")} Ensure the hosted feature layer allows Update, and that you are signed in to ArcGIS with edit privileges if required.`,
     );
   }
 
-  try {
-    for (const job of jobs) {
-      (job.layer as { refresh?: () => void }).refresh?.();
-    }
-  } catch {
-    /* optional */
+  const levelMessages: string[] = [];
+  levelMessages.push(
+    `${level.label}: matched ${primary.matched}, updated ${primary.updated}, skipped ${primary.skipped}`,
+  );
+  if (primary.errors.length) {
+    levelMessages.push(`(${primary.errors.join("; ")})`);
   }
 
-  const note = layerErrors.length ? ` (${layerErrors.join("; ")})` : "";
+  // --- Silent dissolve to parent levels when writing Union ---
+  if (levelId === "union") {
+    try {
+      const { byLevel } = await buildDissolvedParentMaps({
+        table,
+        joinHeader,
+        fieldMap,
+        map,
+        unionLevel: level,
+      });
+
+      for (const parentId of PARENT_LEVELS) {
+        const parentMap = byLevel.get(parentId);
+        if (!parentMap || parentMap.size === 0) continue;
+
+        // Synthetic headers: original CSV headers + parent name fields so buildFieldMap works
+        const parentLevel = getAdminLevel(parentId);
+        const syntheticHeaders = Array.from(
+          new Set([
+            ...table.headers,
+            parentLevel.nameField,
+            "adm1_en",
+            "adm2_en",
+            "adm3_en",
+          ]),
+        );
+
+        const parentResult = await applyLevelFromCsvByKey({
+          levelId: parentId,
+          fieldIds,
+          mode,
+          tableHeaders: syntheticHeaders,
+          csvByKey: parentMap,
+          map,
+        });
+
+        levelMessages.push(
+          `${parentLevel.label}: matched ${parentResult.matched}, updated ${parentResult.updated}, skipped ${parentResult.skipped}`,
+        );
+        if (parentResult.errors.length) {
+          levelMessages.push(`(${parentResult.errors.join("; ")})`);
+        }
+      }
+    } catch (err) {
+      levelMessages.push(`Parent dissolve: ${errorMessage(err, "failed")}`);
+    }
+  }
+
+  const totalUpdated = primary.updated;
+  if (!totalUpdated && primary.errors.length && levelId === "union") {
+    // Still report parent progress if any; only hard-fail when primary also failed with no writes
+    const anyParentNote = levelMessages.some((m) => /Upazila|District|Division/.test(m) && /updated [1-9]/.test(m));
+    if (!anyParentNote) {
+      throw new Error(
+        `Could not write edits. ${primary.errors.join(" · ")} Ensure the hosted feature layer allows Update, and that you are signed in to ArcGIS with edit privileges if required.`,
+      );
+    }
+  }
+
   return {
-    matched: boundaryResult.matched,
-    updated,
-    skipped: boundaryResult.skipped,
-    message: `Updated ${updated} feature(s) on ${level.label} (${mode === "append" ? "Append" : "Append and Replace"}). Matched ${boundaryResult.matched}, skipped ${boundaryResult.skipped}. OID field: ${oidField}.${note}`,
+    matched: primary.matched,
+    updated: totalUpdated,
+    skipped: primary.skipped,
+    message: `Updated ${level.label} (${mode === "append" ? "Append" : "Append and Replace"}). ${levelMessages.join(" · ")}. OID field: ${oidField}.`,
   };
 }
