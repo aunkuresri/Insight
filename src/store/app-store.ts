@@ -281,9 +281,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (level === "division") {
       crimeFilters = { ...crimeFilters, unit: null };
     }
-    const map = getMapController();
-    if (map) await map.applyFilters(filters, crimeFilters.unit);
+    // Update store first so blue mark / cascade UI react immediately
     set({ filters, crimeFilters, selectionName: null, selectionGeometry: null, selectionInfo: null });
+    const map = getMapController();
+    try {
+      if (map) await map.applyFilters(filters, crimeFilters.unit);
+    } catch {
+      /* map apply is best-effort; UI state already committed */
+    }
     await get().refreshFilterOptions();
     await get().refreshAnalytics();
   },
@@ -297,9 +302,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     } else if (key === "year") {
       crimeFilters.month = null;
     }
-    const map = getMapController();
-    if (map) await map.applyFilters(filters, crimeFilters.unit);
+    // Update store first so Unit blue mark + District enable react immediately
     set({ crimeFilters, filters, selectionName: null, selectionGeometry: null, selectionInfo: null });
+    const map = getMapController();
+    try {
+      if (map) await map.applyFilters(filters, crimeFilters.unit);
+    } catch {
+      /* map apply is best-effort; UI state already committed */
+    }
     await get().refreshFilterOptions();
     await get().refreshAnalytics();
   },
@@ -312,20 +322,19 @@ export const useAppStore = create<AppState>((set, get) => ({
       month: next?.mode === "exact" ? next.month : null,
     };
     const filters = get().filters;
-    const map = getMapController();
-    if (map) await map.applyFilters(filters, crimeFilters.unit);
     set({ crimeFilters, selectionName: null, selectionGeometry: null, selectionInfo: null });
+    const map = getMapController();
+    try {
+      if (map) await map.applyFilters(filters, crimeFilters.unit);
+    } catch {
+      /* map apply is best-effort; UI state already committed */
+    }
     await get().refreshFilterOptions();
     await get().refreshAnalytics();
   },
   clearFilters: async () => {
     const filters = emptyFilters();
     const crimeFilters = emptyCrimeFilters();
-    const map = getMapController();
-    if (map) {
-      await map.applyFilters(filters, null);
-      await map.resetExtent();
-    }
     set({
       filters,
       crimeFilters,
@@ -333,6 +342,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectionGeometry: null,
       selectionInfo: null,
     });
+    const map = getMapController();
+    try {
+      if (map) {
+        await map.applyFilters(filters, null);
+        await map.resetExtent();
+      }
+    } catch {
+      /* map apply is best-effort; UI state already committed */
+    }
     await get().refreshFilterOptions();
     await get().refreshAnalytics();
   },
@@ -909,55 +927,33 @@ export const useAppStore = create<AppState>((set, get) => ({
             crimeNames.push(sizeName);
           }
           try {
-            // Same join path as Boundary symbology: always use BOUNDARY geometry
-            // (Chart layers are often empty placeholders). queryJoinedCrimeAttributes
-            // rolls Crime_Data up to admin names via Custom_Unit_Code.
-            const boundaryLayer =
-              map.findLayer(levelMatch.layerTitles.boundary) ?? layer;
             const crimeRows = await queryJoinedCrimeAttributes({
               map,
               level: levelMatch,
-              layer: boundaryLayer,
+              layer,
               fieldNames: crimeNames,
               where: "1=1",
               crimeFilters,
             });
-
-            const norm = (v: unknown) =>
-              String(v ?? "")
+            // Crime_Data joins on Unit only; admin indicators stay on adm* rows
+            const unitOf = (row: Record<string, unknown>) =>
+              String(attrValue(row, "unit") ?? attrValue(row, "Unit") ?? "")
                 .trim()
-                .toLowerCase()
-                .replace(/\s+/g, " ")
-                .replace(/\bbarishal\b/g, "barisal")
-                .replace(/\bchattogram\b/g, "chittagong");
+                .toLowerCase();
+            const crimeByUnit = new Map<string, Record<string, unknown>>();
+            for (const row of crimeRows) {
+              const u = unitOf(row);
+              if (u) crimeByUnit.set(u, row);
+            }
 
-            const adminKey = (row: Record<string, unknown>) =>
-              norm(
-                attrValue(row, levelMatch.nameField) ??
-                  attrValue(row, "adm1_en") ??
-                  attrValue(row, "adm2_en") ??
-                  attrValue(row, "adm3_en") ??
-                  attrValue(row, "adm4_en") ??
-                  attrValue(row, "Unit") ??
-                  attrValue(row, "unit"),
-              );
-
-            if (crimeRows.length) {
-              if (hasAdmin && rows.length) {
-                // Merge admin indicator attrs onto crime rows by admin name
-                const adminByName = new Map<string, Record<string, unknown>>();
-                for (const row of rows) {
-                  const k = adminKey(row);
-                  if (k) adminByName.set(k, row);
-                }
-                rows = crimeRows.map((cr) => {
-                  const k = adminKey(cr);
-                  const admin = k ? adminByName.get(k) : undefined;
-                  return admin ? { ...admin, ...cr } : { ...cr };
-                });
-              } else {
-                rows = crimeRows;
-              }
+            if (hasAdmin && rows.length) {
+              rows = rows.map((row) => {
+                const u = unitOf(row);
+                const crime = u ? crimeByUnit.get(u) : undefined;
+                return crime ? { ...row, ...crime } : row;
+              });
+            } else if (crimeRows.length) {
+              rows = crimeRows;
             }
           } catch (e) {
             console.warn("[symbology] Crime_Data join failed", layer.title, e);
@@ -989,51 +985,33 @@ export const useAppStore = create<AppState>((set, get) => ({
               });
 
         if (symLayerGroup === "chart") {
-          const valueFields = sizeName ? [...new Set([...names, sizeName])] : names;
-          // Prefer in-place apply when all value fields exist on the chart layer
-          // (same approach as the working crime dashboard — keeps layers in groups).
-          const needsJoin =
-            hasCrime ||
-            fieldsMissingOnLayer(
-              layerSchema.map((f) => ({ name: f.name })),
-              valueFields,
-            );
-          if (!needsJoin) {
-            map.applyRenderer(layer, built.renderer);
-            layer.visible = true;
-          } else {
-            // keyField must exist on the Chart layer — never force adm2_en if absent
-            const schemaNames = layerSchema.map((f) => f.name);
-            const resolveKey = (want: string): string => {
-              const hit = schemaNames.find((n) => n.toLowerCase() === want.toLowerCase());
-              return hit ?? "";
-            };
-            let keyField =
-              resolveKey(levelMatch.nameField) ||
-              resolveKey("unit") ||
-              resolveKey("adm1_en") ||
-              resolveKey("adm2_en") ||
-              resolveKey("adm3_en") ||
-              resolveKey("adm4_en") ||
-              levelMatch.nameField;
-            // Crime charts: prefer admin name field so pies match centroids
-            // (adm1_en / adm2_en / …). Unit still indexed from rows for unit-level.
-            if (hasCrime) {
-              keyField =
-                resolveKey(levelMatch.nameField) ||
-                resolveKey("unit") ||
-                resolveKey("Unit") ||
-                keyField;
-            }
-            await map.applyJoinedChartRenderer({
-              layer,
-              rendererJson: built.renderer,
-              rows,
-              keyField,
-              valueFields,
-              sizeField: sizeName,
-            });
+          // keyField must exist on the Chart layer — never force adm2_en if absent
+          const schemaNames = layerSchema.map((f) => f.name);
+          const resolveKey = (want: string): string => {
+            const hit = schemaNames.find((n) => n.toLowerCase() === want.toLowerCase());
+            return hit ?? "";
+          };
+          let keyField =
+            resolveKey(levelMatch.nameField) ||
+            resolveKey("unit") ||
+            resolveKey("adm1_en") ||
+            resolveKey("adm2_en") ||
+            resolveKey("adm3_en") ||
+            resolveKey("adm4_en") ||
+            levelMatch.nameField;
+          // Crime-only charts: prefer Unit
+          if (hasCrime && !hasAdmin) {
+            keyField = resolveKey("unit") || resolveKey("Unit") || keyField;
           }
+          const valueFields = sizeName ? [...new Set([...names, sizeName])] : names;
+          await map.applyJoinedChartRenderer({
+            layer,
+            rendererJson: built.renderer,
+            rows,
+            keyField,
+            valueFields,
+            sizeField: sizeName,
+          });
         } else {
           // Boundary: apply renderer on the SERVICE layer — keep polygons visible
           const layerFieldInfos = map.schemaOf(layer);
