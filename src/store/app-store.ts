@@ -985,10 +985,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               });
 
         if (symLayerGroup === "chart") {
-          // Chart ≠ Boundary: Boundary colors existing service polygons.
-          // Chart layers are often empty placeholders — pies must be drawn on a
-          // client point layer built from Boundary centroids + joined values.
-          const valueFields = sizeName ? [...new Set([...names, sizeName])] : names;
+          // keyField must exist on the Chart layer — never force adm2_en if absent
           const schemaNames = layerSchema.map((f) => f.name);
           const resolveKey = (want: string): string => {
             const hit = schemaNames.find((n) => n.toLowerCase() === want.toLowerCase());
@@ -1006,10 +1003,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (hasCrime && !hasAdmin) {
             keyField = resolveKey("unit") || resolveKey("Unit") || keyField;
           }
-          // Always use level name field as key when resolving from Boundary geometry
-          if (!resolveKey(levelMatch.nameField)) {
-            keyField = levelMatch.nameField;
-          }
+          const valueFields = sizeName ? [...new Set([...names, sizeName])] : names;
           await map.applyJoinedChartRenderer({
             layer,
             rendererJson: built.renderer,
