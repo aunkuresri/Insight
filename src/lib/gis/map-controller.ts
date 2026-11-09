@@ -970,7 +970,7 @@ export class MapController {
 
     const schema = this.schemaOf(layer);
     const fieldNames = schema.map((f) => f.name);
-    // whereForLevel 3rd arg is available field names (not unit) — same as applyFilters
+    // whereForLevel 3rd arg is available field names (not unit)
     let where = whereForLevel(targetLevel, filters, fieldNames) || "1=1";
 
     if (unitTrim) {
