@@ -31,7 +31,7 @@ export const Route = createRootRoute({
       },
       {
         rel: "stylesheet",
-        href: "https://js.arcgis.com/4.33/esri/themes/light/main.css",
+        href: "https://js.arcgis.com/4.34/esri/themes/light/main.css",
       },
     ],
   }),
