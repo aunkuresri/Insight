@@ -1403,32 +1403,8 @@ export class MapController {
     const existing = this.centroidCache.get(layer.id);
     if (existing && existing.size > 0) return existing;
 
-    // Service centroids / light geometry query (preferred — fields live on layers)
-    const oid = layer.objectIdField || "OBJECTID";
-    // Use "*" — named fields like adm2_en may be missing on some Chart layers
-    let features = await this.queryAttributes(layer, {
-      where: "1=1",
-      outFields: ["*"],
-      returnGeometry: false,
-      returnCentroid: true,
-      ignoreDefinitionExpression: true,
-      num: 50_000,
-    });
-
     type Feat = EsriFeature & { centroid?: unknown };
     const pickGeom = (f: Feat): unknown => f.centroid ?? f.geometry ?? null;
-
-    let withGeom = (features as Feat[]).filter((f) => pickGeom(f));
-    if (withGeom.length < Math.max(1, Math.floor(features.length * 0.2))) {
-      features = await this.queryAttributes(layer, {
-        where: "1=1",
-        outFields: ["*"],
-        returnGeometry: true,
-        ignoreDefinitionExpression: true,
-        num: 50_000,
-      });
-      withGeom = (features as Feat[]).filter((f) => f.geometry);
-    }
 
     let toCentroid: ((g: unknown) => unknown) | null = null;
     try {
@@ -1442,34 +1418,109 @@ export class MapController {
       toCentroid = null;
     }
 
-    const cache = new Map<
-      string,
-      { geometry: unknown; attrs: Record<string, unknown>; name: string }
-    >();
-    for (const f of withGeom) {
-      const attrs = { ...(f.attributes ?? {}) };
-      let name = "";
-      for (const [k, v] of Object.entries(attrs)) {
-        if (k.toLowerCase() === keyField.toLowerCase()) {
-          name = String(v ?? "").trim();
-          break;
+    const buildFromFeatures = (
+      features: Feat[],
+    ): Map<string, { geometry: unknown; attrs: Record<string, unknown>; name: string }> => {
+      const cache = new Map<
+        string,
+        { geometry: unknown; attrs: Record<string, unknown>; name: string }
+      >();
+      for (const f of features) {
+        const attrs = { ...(f.attributes ?? {}) };
+        let name = "";
+        for (const [k, v] of Object.entries(attrs)) {
+          if (k.toLowerCase() === keyField.toLowerCase()) {
+            name = String(v ?? "").trim();
+            break;
+          }
+        }
+        // Fallback: any adm* / Unit name when keyField missing on source layer
+        if (!name) {
+          for (const alt of [keyField, "adm1_en", "adm2_en", "adm3_en", "adm4_en", "Unit"]) {
+            for (const [k, v] of Object.entries(attrs)) {
+              if (k.toLowerCase() === alt.toLowerCase() && v != null && String(v).trim()) {
+                name = String(v).trim();
+                break;
+              }
+            }
+            if (name) break;
+          }
+        }
+        if (!name) continue;
+        let geom: unknown = pickGeom(f);
+        if (!geom) continue;
+        const gType = (geom as { type?: string }).type;
+        if (toCentroid && gType && gType !== "point") {
+          try {
+            const c = toCentroid(geom);
+            if (c) geom = c;
+          } catch {
+            /* keep */
+          }
+        }
+        const nk = this.normPlace(name);
+        if (!cache.has(nk)) {
+          cache.set(nk, { geometry: geom, attrs, name });
         }
       }
-      if (!name) continue;
-      let geom: unknown = pickGeom(f as Feat);
-      if (!geom) continue;
-      const gType = (geom as { type?: string }).type;
-      if (toCentroid && gType && gType !== "point") {
-        try {
-          const c = toCentroid(geom);
-          if (c) geom = c;
-        } catch {
-          /* keep */
+      return cache;
+    };
+
+    const queryGeom = async (src: EsriLayer): Promise<Feat[]> => {
+      // Prefer lightweight centroids; fall back to full geometry
+      let features = await this.queryAttributes(src, {
+        where: "1=1",
+        outFields: ["*"],
+        returnGeometry: false,
+        returnCentroid: true,
+        ignoreDefinitionExpression: true,
+        num: 50_000,
+      });
+      let withGeom = (features as Feat[]).filter((f) => pickGeom(f));
+      if (withGeom.length < Math.max(1, Math.floor(features.length * 0.2))) {
+        features = await this.queryAttributes(src, {
+          where: "1=1",
+          outFields: ["*"],
+          returnGeometry: true,
+          ignoreDefinitionExpression: true,
+          num: 50_000,
+        });
+        withGeom = (features as Feat[]).filter((f) => f.geometry);
+      }
+      return withGeom;
+    };
+
+    // 1) Chart layer itself
+    let cache = buildFromFeatures(await queryGeom(layer));
+
+    // 2) Sibling Boundary layer (Boundary works — same admin units, reliable geometry)
+    if (cache.size === 0) {
+      const titleLower = (layer.title || "").trim().toLowerCase();
+      const levelMatch = ADMIN_LEVELS.find(
+        (l) =>
+          l.layerTitles.chart.toLowerCase() === titleLower ||
+          l.layerTitles.boundary.toLowerCase() === titleLower ||
+          titleLower.includes(l.id),
+      );
+      if (levelMatch) {
+        const boundary = this.findLayer(levelMatch.layerTitles.boundary);
+        if (boundary && boundary.id !== layer.id) {
+          try {
+            cache = buildFromFeatures(await queryGeom(boundary));
+          } catch {
+            /* optional */
+          }
         }
       }
-      const nk = this.normPlace(name);
-      if (!cache.has(nk)) {
-        cache.set(nk, { geometry: geom, attrs, name });
+    }
+
+    // 3) Precomputed chart-locations JSON
+    if (cache.size === 0) {
+      try {
+        const fromJson = await this.loadChartLocationsFromJson(layer, keyField);
+        if (fromJson && fromJson.size) cache = fromJson;
+      } catch {
+        /* optional */
       }
     }
 
@@ -1663,8 +1714,10 @@ export class MapController {
 
     const cache = await this.ensureCentroidCache(layer, keyField);
     const oidField = layer.objectIdField || "OBJECTID";
+    const viewSr =
+      (this.view as { spatialReference?: unknown } | null)?.spatialReference ?? undefined;
 
-    const graphics: unknown[] = [];
+    const pending: Array<{ geometry: unknown; attributes: Record<string, unknown> }> = [];
     const sizeValues: number[] = [];
     let oid = 1;
     for (const { geometry, attrs, name } of cache.values()) {
@@ -1685,13 +1738,10 @@ export class MapController {
       if (!hasSlice) continue;
 
       sizeValues.push(chartSize);
-      graphics.push({
-        geometry,
-        attributes: merged,
-      });
+      pending.push({ geometry, attributes: merged });
     }
 
-    if (!graphics.length) {
+    if (!pending.length) {
       throw new Error(
         `No chart features could be built for "${layer.title || layer.id}". Check joins and filters.`,
       );
@@ -1737,8 +1787,14 @@ export class MapController {
       this.joinedChartLayers.delete(layer.id);
     }
 
-    const FeatureLayerMod = await import("@arcgis/core/layers/FeatureLayer.js");
+    const [FeatureLayerMod, PointMod, GraphicMod] = await Promise.all([
+      import("@arcgis/core/layers/FeatureLayer.js"),
+      import("@arcgis/core/geometry/Point.js"),
+      import("@arcgis/core/Graphic.js"),
+    ]);
     const FeatureLayer = (FeatureLayerMod as { default: new (p: unknown) => EsriLayer }).default;
+    const PointCtor = (PointMod as { default: new (p: unknown) => unknown }).default;
+    const GraphicCtor = (GraphicMod as { default: new (p: unknown) => unknown }).default;
 
     const fields: Array<{ name: string; type: string; alias?: string }> = [
       { name: oidField, type: "oid" },
@@ -1756,25 +1812,41 @@ export class MapController {
       }
     }
 
-    const sampleGeom = (graphics[0] as { geometry?: { spatialReference?: unknown } } | undefined)
-      ?.geometry;
+    const sampleGeom = pending[0]?.geometry as
+      | { x?: number; y?: number; longitude?: number; latitude?: number; spatialReference?: unknown }
+      | undefined;
+    const sampleSr = sampleGeom?.spatialReference ?? viewSr;
 
-    // Scale dependency: prefer web-map layer values, else ADMIN_LEVELS ranges
-    const titleLower = (layer.title || "").trim().toLowerCase();
-    const levelMatch = ADMIN_LEVELS.find(
-      (l) =>
-        l.layerTitles.chart.toLowerCase() === titleLower ||
-        l.layerTitles.boundary.toLowerCase() === titleLower ||
-        (layer.title || "").toLowerCase().includes(l.id),
-    );
-    let minScale = Number(layer.minScale);
-    let maxScale = Number(layer.maxScale);
-    if (!Number.isFinite(minScale) || minScale < 0) minScale = 0;
-    if (!Number.isFinite(maxScale) || maxScale < 0) maxScale = 0;
-    if (minScale === 0 && maxScale === 0 && levelMatch) {
-      minScale = levelMatch.minScale;
-      maxScale = levelMatch.maxScale;
-    }
+    // Build real Point + Graphic instances — plain {geometry, attributes} objects
+    // often fail client FeatureLayer validation and draw nothing.
+    const graphics = pending.map((g) => {
+      const geom = g.geometry as {
+        x?: number;
+        y?: number;
+        longitude?: number;
+        latitude?: number;
+        spatialReference?: unknown;
+        type?: string;
+      } | null;
+      let x = Number(geom?.x);
+      let y = Number(geom?.y);
+      if (!Number.isFinite(x)) x = Number(geom?.longitude);
+      if (!Number.isFinite(y)) y = Number(geom?.latitude);
+      const point = new PointCtor({
+        x: Number.isFinite(x) ? x : 0,
+        y: Number.isFinite(y) ? y : 0,
+        spatialReference: geom?.spatialReference ?? sampleSr,
+      });
+      return new GraphicCtor({
+        geometry: point,
+        attributes: g.attributes,
+      });
+    });
+
+    // Unrestricted scale so client pies draw at every zoom (service Chart layers
+    // are often empty placeholders — pies live only on this client layer).
+    const minScale = 0;
+    const maxScale = 0;
 
     const renderer = this.modules.jsonUtils.fromJSON(rendererJson);
     const client = new FeatureLayer({
@@ -1782,28 +1854,61 @@ export class MapController {
       objectIdField: oidField,
       fields,
       geometryType: "point",
-      spatialReference: sampleGeom?.spatialReference,
+      spatialReference: sampleSr,
       renderer,
       title: `${layer.title || "Chart"} (data)`,
       listMode: "hide",
+      visible: true,
       popupEnabled: true,
       outFields: ["*"],
       opacity: layer.opacity ?? 1,
       minScale,
       maxScale,
-    }) as EsriLayer & { minScale?: number; maxScale?: number };
+    }) as EsriLayer & {
+      minScale?: number;
+      maxScale?: number;
+      visible?: boolean;
+      listMode?: string;
+      load?: () => Promise<unknown>;
+      refresh?: () => void;
+      effect?: string;
+    };
 
     try {
       client.minScale = minScale;
       client.maxScale = maxScale;
+      client.visible = true;
+      client.listMode = "hide";
     } catch {
       /* ignore */
     }
+    try {
+      client.effect = "drop-shadow(2px, 2px, 5px, rgba(0, 0, 0, 0.45))";
+    } catch {
+      /* optional */
+    }
 
     const originalVisible = layer.visible;
-    layer.visible = false;
+    // Keep the web-map Chart layer ON in the LayerList (groups stay intact).
+    layer.visible = true;
+    try {
+      const parent = (layer as EsriLayer & {
+        parent?: { visible?: boolean; type?: string };
+      }).parent;
+      if (parent && parent.type === "group") parent.visible = true;
+    } catch {
+      /* optional */
+    }
 
+    // Add client pies at the map root (above groups) so they draw.
     (this.webmap.layers as { add?: (l: unknown) => void }).add?.(client);
+    try {
+      void client.load?.();
+      client.refresh?.();
+    } catch {
+      /* optional */
+    }
+
     this.joinedChartLayers.set(layer.id, {
       layer: client,
       originalId: layer.id,
