@@ -1348,17 +1348,39 @@ export class MapController {
     }
   }
 
-  /** Remove client-side joined chart layers and restore original chart visibility. */
-  clearJoinedChartLayers(): void {
+  /** Remove client-side joined chart layers and restore original chart visibility.
+   *  When layerId is set, only that source chart’s client layer is removed.
+   */
+  clearJoinedChartLayers(layerId?: string): void {
     if (!this.webmap) {
-      this.joinedChartLayers.clear();
+      if (layerId) this.joinedChartLayers.delete(layerId);
+      else this.joinedChartLayers.clear();
       return;
     }
-    for (const [, entry] of this.joinedChartLayers) {
+    const entries = layerId
+      ? ([[layerId, this.joinedChartLayers.get(layerId)] as const]).filter(
+          (e): e is [string, { layer: EsriLayer; originalId: string; originalVisible: boolean }] =>
+            Boolean(e[1]),
+        )
+      : [...this.joinedChartLayers.entries()];
+
+    for (const [id, entry] of entries) {
       try {
-        (this.webmap.layers as { remove?: (l: unknown) => void }).remove?.(entry.layer);
+        // Prefer remove from parent group (where we add client layers)
+        const parent = (entry.layer as EsriLayer & {
+          parent?: { layers?: { remove?: (l: unknown) => void }; type?: string };
+        }).parent;
+        if (parent?.type === "group" && parent.layers?.remove) {
+          parent.layers.remove(entry.layer);
+        } else {
+          (this.webmap.layers as { remove?: (l: unknown) => void }).remove?.(entry.layer);
+        }
       } catch {
-        /* ignore */
+        try {
+          (this.webmap.layers as { remove?: (l: unknown) => void }).remove?.(entry.layer);
+        } catch {
+          /* ignore */
+        }
       }
       try {
         const orig = this.findLayerById(entry.originalId);
@@ -1366,8 +1388,9 @@ export class MapController {
       } catch {
         /* ignore */
       }
+      this.joinedChartLayers.delete(id);
     }
-    this.joinedChartLayers.clear();
+    if (!layerId) this.joinedChartLayers.clear();
   }
 
   private findLayerById(id: string): EsriLayer | null {
@@ -1863,15 +1886,7 @@ export class MapController {
     if (rendererJson.size == null) rendererJson.size = 24;
 
     // Remove previous joined layer for this source
-    const prev = this.joinedChartLayers.get(layer.id);
-    if (prev) {
-      try {
-        (this.webmap.layers as { remove?: (l: unknown) => void }).remove?.(prev.layer);
-      } catch {
-        /* ignore */
-      }
-      this.joinedChartLayers.delete(layer.id);
-    }
+    this.clearJoinedChartLayers(layer.id);
 
     const FeatureLayerMod = await import("@arcgis/core/layers/FeatureLayer.js");
     const FeatureLayer = (FeatureLayerMod as { default: new (p: unknown) => EsriLayer }).default;
@@ -1905,12 +1920,26 @@ export class MapController {
     // when constructing client FeatureLayers from source graphics.
     const layerSr = { wkid };
 
-    // Always use ADMIN_LEVELS scale ranges (not web-map Chart layer scales).
-    // Web-map Chart layers often have scales that hide pies at national view
-    // while the legend still shows data built from all levels (e.g. 5k union rows).
-    // Force always-visible on the client data layer so pies show at every zoom;
-    // scale visibility is handled by which chart level is applied.
+    // Match the existing * Chart layer scale ranges so visibility stays with that level
+    const titleLower = (layer.title || "").trim().toLowerCase();
+    const levelMatch = ADMIN_LEVELS.find(
+      (l) =>
+        l.layerTitles.chart.toLowerCase() === titleLower ||
+        l.layerTitles.boundary.toLowerCase() === titleLower ||
+        titleLower.includes(l.id),
+    );
+    let minScale = Number(layer.minScale);
+    let maxScale = Number(layer.maxScale);
+    if (!Number.isFinite(minScale) || minScale < 0) minScale = 0;
+    if (!Number.isFinite(maxScale) || maxScale < 0) maxScale = 0;
+    if (minScale === 0 && maxScale === 0 && levelMatch) {
+      minScale = levelMatch.minScale;
+      maxScale = levelMatch.maxScale;
+    }
+
     const renderer = this.modules.jsonUtils.fromJSON(rendererJson);
+    // Client pie layer is listMode:hide — LayerList keeps the real * Chart layer only.
+    // Only used when Crime_Data join is required (fields missing on the service layer).
     const client = new FeatureLayer({
       source: graphics,
       objectIdField: oidField,
@@ -1924,26 +1953,28 @@ export class MapController {
       popupEnabled: true,
       outFields: ["*"],
       opacity: layer.opacity ?? 1,
-      minScale: 0,
-      maxScale: 0,
+      minScale,
+      maxScale,
     }) as EsriLayer & {
       minScale?: number;
       maxScale?: number;
       visible?: boolean;
+      listMode?: string;
       load?: () => Promise<unknown>;
       refresh?: () => void;
     };
 
     try {
-      client.minScale = 0;
-      client.maxScale = 0;
+      client.minScale = minScale;
+      client.maxScale = maxScale;
       client.visible = true;
+      client.listMode = "hide";
     } catch {
       /* ignore */
     }
 
     const originalVisible = layer.visible;
-    // Hide empty service Chart placeholder; pies are on the client layer
+    // Hide service Chart while pies draw on the (hidden-from-list) client layer
     layer.visible = false;
     try {
       const parent = (layer as EsriLayer & { parent?: { visible?: boolean; type?: string } }).parent;
@@ -1952,7 +1983,25 @@ export class MapController {
       /* optional */
     }
 
-    (this.webmap.layers as { add?: (l: unknown) => void }).add?.(client);
+    // Prefer adding inside the same group as the * Chart layer (not map root)
+    let added = false;
+    try {
+      const parent = (layer as EsriLayer & {
+        parent?: {
+          type?: string;
+          layers?: { add?: (l: unknown) => void };
+        };
+      }).parent;
+      if (parent?.type === "group" && parent.layers?.add) {
+        parent.layers.add(client);
+        added = true;
+      }
+    } catch {
+      added = false;
+    }
+    if (!added) {
+      (this.webmap.layers as { add?: (l: unknown) => void }).add?.(client);
+    }
     try {
       void client.load?.();
       client.refresh?.();
