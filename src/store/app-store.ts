@@ -985,33 +985,52 @@ export const useAppStore = create<AppState>((set, get) => ({
               });
 
         if (symLayerGroup === "chart") {
-          // keyField must exist on the Chart layer — never force adm2_en if absent
-          const schemaNames = layerSchema.map((f) => f.name);
-          const resolveKey = (want: string): string => {
-            const hit = schemaNames.find((n) => n.toLowerCase() === want.toLowerCase());
-            return hit ?? "";
-          };
-          let keyField =
-            resolveKey(levelMatch.nameField) ||
-            resolveKey("unit") ||
-            resolveKey("adm1_en") ||
-            resolveKey("adm2_en") ||
-            resolveKey("adm3_en") ||
-            resolveKey("adm4_en") ||
-            levelMatch.nameField;
-          // Crime-only charts: prefer Unit
-          if (hasCrime && !hasAdmin) {
-            keyField = resolveKey("unit") || resolveKey("Unit") || keyField;
-          }
           const valueFields = sizeName ? [...new Set([...names, sizeName])] : names;
-          await map.applyJoinedChartRenderer({
-            layer,
-            rendererJson: built.renderer,
-            rows,
-            keyField,
-            valueFields,
-            sizeField: sizeName,
-          });
+          // Prefer in-place apply on the existing * Chart layer when fields live on it
+          // (keeps pies inside Division/District/Upazila/Union groups — no new "(data)" layer).
+          const needsJoin =
+            hasCrime ||
+            fieldsMissingOnLayer(
+              layerSchema.map((f) => ({ name: f.name })),
+              valueFields,
+            );
+          if (!needsJoin) {
+            // Clear any prior client chart layer for this source; apply on * Chart itself
+            try {
+              map.clearJoinedChartLayers(layer.id);
+            } catch {
+              /* optional */
+            }
+            map.applyRenderer(layer, built.renderer);
+            layer.visible = true;
+          } else {
+            // keyField must exist on the Chart layer — never force adm2_en if absent
+            const schemaNames = layerSchema.map((f) => f.name);
+            const resolveKey = (want: string): string => {
+              const hit = schemaNames.find((n) => n.toLowerCase() === want.toLowerCase());
+              return hit ?? "";
+            };
+            let keyField =
+              resolveKey(levelMatch.nameField) ||
+              resolveKey("unit") ||
+              resolveKey("adm1_en") ||
+              resolveKey("adm2_en") ||
+              resolveKey("adm3_en") ||
+              resolveKey("adm4_en") ||
+              levelMatch.nameField;
+            // Crime-only charts: prefer Unit
+            if (hasCrime && !hasAdmin) {
+              keyField = resolveKey("unit") || resolveKey("Unit") || keyField;
+            }
+            await map.applyJoinedChartRenderer({
+              layer,
+              rendererJson: built.renderer,
+              rows,
+              keyField,
+              valueFields,
+              sizeField: sizeName,
+            });
+          }
         } else {
           // Boundary: apply renderer on the SERVICE layer — keep polygons visible
           const layerFieldInfos = map.schemaOf(layer);
