@@ -618,6 +618,14 @@ export class MapController {
     await this.zoomToFilters(filters);
   }
 
+  /**
+   * Current map extent used by analytics queries after pan/zoom settles.
+   * Returns the ArcGIS Extent instance so spatial queries receive valid geometry.
+   */
+  currentExtent(): unknown | null {
+    return this.extentOverride ?? this.view?.extent ?? null;
+  }
+
   async zoomToFilters(filters: LocationFilters): Promise<void> {
     if (!this.view) return;
     const deepest = deepestFilter(filters);
