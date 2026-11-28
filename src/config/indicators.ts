@@ -1,9 +1,7 @@
 /**
  * Indicator catalog.
  *
- * `id` is the canonical field name from the hosted tables (Division / District /
- * Upazila / Union / Crime_Data). The map controller resolves it against each
- * table (and layer) schema using case-insensitive name / alias matching.
+ * Indicator IDs resolve against the hosted feature-layer attributes.
  *
  * To retarget this app (health, education, …) replace this file and keep the
  * rest of the workbench. Fields that are missing from a given table are hidden
@@ -20,7 +18,6 @@ export type IndicatorGroup = {
   label: string;
   description: string;
   fields: IndicatorField[];
-  /** When true, values come from Crime_Data (Unit × year × month), not admin tables. */
 };
 
 /** Composition chart definition for the analytics panel. */
@@ -38,7 +35,6 @@ export const INDICATOR_GROUPS: IndicatorGroup[] = [
     id: "Incident",
     label: "Incident",
     description: "Crime, judgmental, resilience and impact counts",
-    source: "admin",
     fields: [
       { id: "total_crime", label: "Total Crime" },
       { id: "crime", label: "Crime" },
@@ -53,7 +49,6 @@ export const INDICATOR_GROUPS: IndicatorGroup[] = [
     id: "Demography",
     label: "Demography",
     description: "Population structure and religious composition",
-    source: "admin",
     fields: [
       { id: "Population", label: "Population" },
       { id: "Male_Population", label: "Male Population" },
@@ -73,7 +68,6 @@ export const INDICATOR_GROUPS: IndicatorGroup[] = [
     id: "Socio-Economic",
     label: "Socio-Economic",
     description: "Households, youth work status and employment sector",
-    source: "admin",
     fields: [
       { id: "Total_Households", label: "Total Households" },
       { id: "Pucca_Households", label: "Pucca Households" },
@@ -93,7 +87,6 @@ export const INDICATOR_GROUPS: IndicatorGroup[] = [
     id: "Point of Interest",
     label: "Point of Interest",
     description: "Educational institutions and markets (polygon counts)",
-    source: "admin",
     fields: [
       { id: "kindergarten", label: "Kindergarten" },
       { id: "school", label: "School" },
