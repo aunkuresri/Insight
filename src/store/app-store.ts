@@ -107,6 +107,8 @@ type AppState = {
   symAdminLevel: AdminLevelId | "all";
   symBrowseGroup: string | null;
   symFieldsByGroup: SymFieldsByGroup;
+  kpiSymbologyGroup: LayerGroupId | null;
+  kpiSymbologyFields: Record<LayerGroupId, string[]>;
   symScheme: string;
   symSizeField: string;
   symApplying: boolean;
@@ -183,6 +185,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   symAdminLevel: "all",
   symBrowseGroup: INDICATOR_GROUPS[0]?.id ?? null,
   symFieldsByGroup: { boundary: [], chart: [] },
+  kpiSymbologyGroup: null,
+  kpiSymbologyFields: { boundary: [], chart: [] },
   symScheme: "Auto",
   symSizeField: "",
   symApplying: false,
@@ -324,7 +328,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       const group = INDICATOR_GROUPS.find((g) => g.id === state.analyticsGroup);
       const groupFields = group?.fields ?? [];
-      const kpiFieldDefs = kpiFieldsForGroup(state.analyticsGroup);
+      const defaultKpiIds = ["crime", "judgmental", "resilience", "total_death", "total_injured"];
+      const symKpiIds = state.kpiSymbologyGroup
+        ? (state.kpiSymbologyFields[state.kpiSymbologyGroup] ?? []).slice(0, state.kpiSymbologyGroup === "boundary" ? 2 : 3)
+        : [];
+      const kpiFieldDefs = state.kpiSymbologyGroup
+        ? symKpiIds.map((id) => ({ id, label: labelForField(id) }))
+        : defaultKpiIds.map((id) => ({ id, label: labelForField(id) }));
       let kpiValues: KpiValue[] = kpiFieldDefs.map((f) => ({
         id: f.id,
         label: f.label,
@@ -697,6 +707,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       set({
         applied: { ...get().applied, [symLayerGroup]: lastLegend },
+        kpiSymbologyGroup: symLayerGroup,
+        kpiSymbologyFields: { ...get().kpiSymbologyFields, [symLayerGroup]: [...symFields] },
         symApplying: false,
         toast: {
           kind: "success",
@@ -723,6 +735,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       applied,
       symFieldsByGroup: { ...get().symFieldsByGroup, [target]: [] },
+      kpiSymbologyGroup: get().kpiSymbologyGroup === target ? null : get().kpiSymbologyGroup,
+      kpiSymbologyFields: { ...get().kpiSymbologyFields, [target]: [] },
       toast: { kind: "info", message: `${target} symbology reset.` },
     });
     map?.syncLegendFilter?.(applied);
