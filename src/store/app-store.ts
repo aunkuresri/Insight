@@ -16,8 +16,6 @@ import {
   schemaForLevel,
   sumJoinedFields,
 } from "@/lib/gis/table-join";
-import {
-} from "@/lib/gis/crime-helpers";
 import { uniqueSorted } from "@/lib/utils";
 import {
   fieldsMissingOnLayer,
