@@ -10,8 +10,7 @@
  *   - Chart    — pie charts drawn on the same polygons (size = total or a field)
  *
  * Indicator attributes live on the boundary/chart feature layers themselves.
- *
- * Join rules:
+
  */
 
 export const LAYER_GROUPS = [
