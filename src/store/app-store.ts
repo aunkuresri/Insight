@@ -329,12 +329,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       const group = INDICATOR_GROUPS.find((g) => g.id === state.analyticsGroup);
       const groupFields = group?.fields ?? [];
       const defaultKpiIds = ["crime", "judgmental", "resilience", "total_death", "total_injured"];
-      const symKpiIds = state.kpiSymbologyGroup
-        ? (state.kpiSymbologyFields[state.kpiSymbologyGroup] ?? []).slice(0, state.kpiSymbologyGroup === "boundary" ? 2 : 3)
-        : [];
-      const kpiFieldDefs = state.kpiSymbologyGroup
-        ? symKpiIds.map((id) => ({ id, label: labelForField(id) }))
-        : defaultKpiIds.map((id) => ({ id, label: labelForField(id) }));
+      const boundaryKpiIds = (state.kpiSymbologyFields.boundary ?? []).slice(0, 2);
+      const chartKpiIds = (state.kpiSymbologyFields.chart ?? []).slice(0, 3);
+      const displayKpiIds = defaultKpiIds.map((defaultId, index) =>
+        index < 2
+          ? (boundaryKpiIds[index] ?? defaultId)
+          : (chartKpiIds[index - 2] ?? defaultId),
+      );
+      const kpiFieldDefs = displayKpiIds.map((id) => ({ id, label: labelForField(id) }));
       let kpiValues: KpiValue[] = kpiFieldDefs.map((f) => ({
         id: f.id,
         label: f.label,
