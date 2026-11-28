@@ -6,10 +6,9 @@ import { useAppStore } from "@/store/app-store";
 export function MapKpiBar() {
   const kpis = useAppStore((state) => state.kpis);
   const loading = useAppStore((state) => state.analyticsLoading);
-  const cards = useMemo(
-    () => (kpis ?? []).filter((item) => item.value != null).slice(0, 5),
-    [kpis],
-  );
+  // Keep KPI cards mounted when a field is unavailable at the current
+  // administrative level. Filtering null values made the strip disappear on zoom.
+  const cards = useMemo(() => (kpis ?? []).slice(0, 5), [kpis]);
 
   if (!cards.length && !loading) return null;
 
@@ -31,7 +30,7 @@ export function MapKpiBar() {
               <p className="map-kpi-card-label">{card.label}</p>
             </div>
             <strong className="map-kpi-card-value tabular-nums">
-              {loading && card.value == null ? "…" : formatNumber(card.value)}
+              {card.value == null ? (loading ? "…" : "—") : formatNumber(card.value)}
             </strong>
             <p className="map-kpi-card-insight">Feature-layer attribute</p>
           </article>
