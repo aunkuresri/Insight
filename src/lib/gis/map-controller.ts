@@ -1219,7 +1219,6 @@ export class MapController {
         "adm3_en",
         "adm2_en",
         "adm1_en",
-        "Unit",
         "name",
       ];
 
