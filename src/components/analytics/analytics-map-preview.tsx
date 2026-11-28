@@ -218,12 +218,6 @@ export function AnalyticsMapPreview() {
         .find((l) => (l.title || "").trim().toLowerCase() === title);
       if (!layer?.queryExtent) return;
 
-      const hasUnit =
-        Array.isArray(layer.fields) &&
-        layer.fields.some((f) => (f.name || "").toLowerCase() === "unit");
-      const where =
-        whereForLevel(targetLevel, filters, hasUnit ? unit : null) || "1=1";
-
       try {
         // The layer already has the same filter in definitionExpression. Query against that
         // effective layer filter instead of repeating the SQL expression, which can fail
