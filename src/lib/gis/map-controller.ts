@@ -8,6 +8,7 @@
 import { getAppConfig } from "@/config/app-config";
 import {
   ADMIN_LEVELS,
+  deepestFilter,
   type AdminLevel,
   type AdminLevelId,
   type LayerGroupId,
@@ -563,8 +564,8 @@ export class MapController {
     if (altHit) return altHit;
     const byNorm = layers.find((layer) => norm(layer.title || "") === wantedNorm);
     if (byNorm) return byNorm;
-    // Soft match only for tables (csv / crime / data) — never for Boundary/Chart titles
-    const isTableLookup = /csv|table|crime|data/i.test(wanted);
+    // Soft match only for tables (CSV / table items) — never for Boundary/Chart titles
+    const isTableLookup = /csv|table/i.test(wanted);
     if (isTableLookup) {
       const soft = layers.find((layer) => {
         const t = (layer.title || "").trim().toLowerCase();
