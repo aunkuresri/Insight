@@ -1,7 +1,7 @@
 /**
  * Feature-layer attribute queries.
- * Indicator values are read directly from the hosted feature layers; no external
- * crime/admin hosted tables or Unit/Custom_Unit_Code joins are used.
+ * Indicator values are read directly from hosted feature layers; no hosted-table
+ * joins or Unit-code joins are used.
  */
 import { type AdminLevel } from "@/config/layers";
 import { toFieldInfoFromEsri, type FieldInfo } from "@/lib/gis/fields";
