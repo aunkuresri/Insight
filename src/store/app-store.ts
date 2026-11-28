@@ -3,32 +3,20 @@ import { getAppConfig } from "@/config/app-config";
 import { INDICATOR_GROUPS, allIndicatorFields, kpiFieldsForGroup, labelForField } from "@/config/indicators";
 import {
   ADMIN_LEVELS,
-  emptyCrimeFilters,
   emptyFilters,
   getAdminLevel,
-  sortMonths,
   type AdminLevelId,
-  type CrimeFilters,
   type LayerGroupId,
   type LocationFilters,
 } from "@/config/layers";
-import type { DateFilterState } from "@/lib/gis/date-filter";
-import { emptyDateFilter } from "@/lib/gis/date-filter";
 import { resolveField, resolveFieldName, type FieldInfo } from "@/lib/gis/fields";
 import { getMapController } from "@/lib/gis/map-controller";
 import {
-  loadCrimeFilterOptions,
-  queryCrimeAggregates,
   queryJoinedAttributes,
-  queryJoinedCrimeAttributes,
   schemaForLevel,
   sumJoinedFields,
 } from "@/lib/gis/table-join";
 import {
-  adminNamesForCrimeUnit,
-  loadCascadedUnitOptions,
-  queryCrimeTrends,
-  type CrimeTrendPoint,
 } from "@/lib/gis/crime-helpers";
 import { uniqueSorted } from "@/lib/utils";
 import {
@@ -71,44 +59,9 @@ export type CompositionSlice = {
   value: number;
 };
 
-export type CrimeFilterKey = "unit" | "year" | "month";
-
-export type CrimeFilterOptions = {
-  units: string[];
-  years: string[];
-  months: string[];
-};
-
-function emptyCrimeFilterOptions(): CrimeFilterOptions {
-  return { units: [], years: [], months: [] };
-}
-
 type Toast = { kind: "success" | "danger" | "info"; message: string } | null;
 
 const RANKING_COLUMN_COUNT = 3;
-
-/** Map KPI bar — top crimes from Crime_Data (independent of analytics group). */
-const MAP_CRIME_KPI_IDS = [
-  "total_cases",
-  "murder",
-  "robbery",
-  "dacoity",
-  "theft",
-] as const;
-
-/** Trend lines for Crimes analytics — individual crime types only (no total_cases). */
-const CRIME_TREND_FIELD_IDS = [
-  "murder",
-  "robbery",
-  "dacoity",
-  "theft",
-  "burglary",
-  "woman_child_repression",
-  "kidnapping",
-  "police_assault",
-  "riot",
-  "speedy_trial",
-] as const;
 
 function defaultRankingColumns(groupId: string): string[] {
   const group = INDICATOR_GROUPS.find((g) => g.id === groupId);
@@ -138,8 +91,6 @@ type AppState = {
   manualLevel: AdminLevelId;
   filters: LocationFilters;
   filterOptions: Record<AdminLevelId, string[]>;
-  crimeFilters: CrimeFilters;
-  crimeFilterOptions: CrimeFilterOptions;
   analyticsGroup: string;
   analyticsMetric: string;
   rankingColumns: string[];
@@ -147,8 +98,6 @@ type AppState = {
   mapIncidentKpis: KpiValue[];
   ranking: RankingRow[];
   composition: CompositionSlice[];
-  /** Crimes group: yearly + monthly series for top crime fields */
-  crimeTrends: { yearly: CrimeTrendPoint[]; monthly: CrimeTrendPoint[] };
   featureCount: number;
   analyticsLoading: boolean;
   leftOpen: boolean;
@@ -173,8 +122,6 @@ type AppState = {
   setLevelMode: (mode: "auto" | "manual") => void;
   setManualLevel: (level: AdminLevelId) => void;
   setFilter: (level: AdminLevelId, value: string | null) => Promise<void>;
-  setCrimeFilter: (key: CrimeFilterKey, value: string | null) => Promise<void>;
-  setDateFilter: (next: DateFilterState) => Promise<void>;
   clearFilters: () => Promise<void>;
   refreshFilterOptions: () => Promise<void>;
   refreshAnalytics: () => Promise<void>;
@@ -221,8 +168,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   manualLevel: "division",
   filters: emptyFilters(),
   filterOptions: { division: [], district: [], upazila: [], union: [] },
-  crimeFilters: emptyCrimeFilters(),
-  crimeFilterOptions: emptyCrimeFilterOptions(),
   analyticsGroup: initialGroup,
   analyticsMetric: initialColumns[0] ?? getAppConfig().defaultMetric,
   rankingColumns: initialColumns,
@@ -230,7 +175,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   mapIncidentKpis: [],
   ranking: [],
   composition: [],
-  crimeTrends: { yearly: [], monthly: [] },
   featureCount: 0,
   analyticsLoading: false,
   leftOpen: true,
@@ -276,56 +220,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   setFilter: async (level, value) => {
     const filters = nextFilters(get().filters, level, value);
-    let crimeFilters = get().crimeFilters;
-    // Division → Unit cascade: changing division clears unit (and lower crime filters stay)
-    if (level === "division") {
-      crimeFilters = { ...crimeFilters, unit: null };
-    }
-    // Update store first so blue mark / cascade UI react immediately
-    set({ filters, crimeFilters, selectionName: null, selectionGeometry: null, selectionInfo: null });
+    set({ filters, selectionName: null, selectionGeometry: null, selectionInfo: null });
     const map = getMapController();
     try {
-      if (map) await map.applyFilters(filters, crimeFilters.unit);
-    } catch {
-      /* map apply is best-effort; UI state already committed */
-    }
-    await get().refreshFilterOptions();
-    await get().refreshAnalytics();
-  },
-  setCrimeFilter: async (key, value) => {
-    const crimeFilters = { ...get().crimeFilters, [key]: value };
-    let filters = get().filters;
-    // Unit → District → Upazila → Union cascade
-    if (key === "unit") {
-      filters = { ...filters, district: null, upazila: null, union: null };
-      // keep year/month so trends stay scoped unless user clears them
-    } else if (key === "year") {
-      crimeFilters.month = null;
-    }
-    // Update store first so Unit blue mark + District enable react immediately
-    set({ crimeFilters, filters, selectionName: null, selectionGeometry: null, selectionInfo: null });
-    const map = getMapController();
-    try {
-      if (map) await map.applyFilters(filters, crimeFilters.unit);
-    } catch {
-      /* map apply is best-effort; UI state already committed */
-    }
-    await get().refreshFilterOptions();
-    await get().refreshAnalytics();
-  },
-
-  setDateFilter: async (next) => {
-    const crimeFilters = {
-      ...get().crimeFilters,
-      dateFilter: next ?? emptyDateFilter(),
-      year: next?.mode === "exact" ? next.year : null,
-      month: next?.mode === "exact" ? next.month : null,
-    };
-    const filters = get().filters;
-    set({ crimeFilters, selectionName: null, selectionGeometry: null, selectionInfo: null });
-    const map = getMapController();
-    try {
-      if (map) await map.applyFilters(filters, crimeFilters.unit);
+      if (map) await map.applyFilters(filters);
     } catch {
       /* map apply is best-effort; UI state already committed */
     }
@@ -334,10 +232,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   clearFilters: async () => {
     const filters = emptyFilters();
-    const crimeFilters = emptyCrimeFilters();
     set({
       filters,
-      crimeFilters,
       selectionName: null,
       selectionGeometry: null,
       selectionInfo: null,
@@ -345,7 +241,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const map = getMapController();
     try {
       if (map) {
-        await map.applyFilters(filters, null);
+        await map.applyFilters(filters);
         await map.resetExtent();
       }
     } catch {
@@ -357,15 +253,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshFilterOptions: async () => {
     const map = getMapController();
     if (!map) return;
-    const { filters, crimeFilters } = get();
+    const { filters } = get();
     const options: Record<AdminLevelId, string[]> = { division: [], district: [], upazila: [], union: [] };
 
     for (const level of ADMIN_LEVELS) {
-      // Cascade readiness: Division free; District needs Unit; Upazila needs District; Union needs Upazila
-      if (level.id === "district" && !crimeFilters.unit) {
-        options.district = [];
-        continue;
-      }
       if (level.id === "upazila" && !filters.district) {
         options.upazila = [];
         continue;
@@ -392,32 +283,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           clauses.push(`${pField} = '${pValue.replaceAll("'", "''")}'`);
         }
       }
-      if (crimeFilters.unit && level.id !== "division") {
-        const unitField = resolveFieldName(map.schemaOf(layer), "Unit") ?? "Unit";
-        clauses.push(`${unitField} = '${crimeFilters.unit.replaceAll("'", "''")}'`);
-      }
-
       const parentWhere = clauses.length ? clauses.join(" AND ") : "1=1";
-
-      // Crime Unit names (DMP) ≠ admin Unit labels — resolve via Custom_Unit_Code
-      if (crimeFilters.unit && level.id !== "division") {
-        try {
-          const loaded = await adminNamesForCrimeUnit({
-            map,
-            levelId: level.id,
-            unitName: crimeFilters.unit,
-            division: filters.division,
-            district: filters.district,
-            upazila: filters.upazila,
-          });
-          if (loaded.length) {
-            options[level.id] = loaded;
-            continue;
-          }
-        } catch {
-          /* fall through to geometry query */
-        }
-      }
 
       try {
         const features = await map.queryAttributes(layer, {
@@ -444,25 +310,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
 
-    let crimeFilterOptions = emptyCrimeFilterOptions();
-    try {
-      const loaded = await loadCrimeFilterOptions(map);
-      // Always load units: all when no division; division-scoped when set
-      let units: string[] = loaded.units;
-      try {
-        units = await loadCascadedUnitOptions(map, filters.division);
-      } catch {
-        units = loaded.units;
-      }
-      crimeFilterOptions = {
-        units,
-        years: loaded.years,
-        months: sortMonths(loaded.months),
-      };
-    } catch {
-      /* optional */
-    }
-    set({ filterOptions: options, crimeFilterOptions });
+    set({ filterOptions: options });
   },
   refreshAnalytics: async () => {
     const map = getMapController();
@@ -479,45 +327,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       const count = await map.queryCount(layer, where, geometry);
 
       const group = INDICATOR_GROUPS.find((g) => g.id === state.analyticsGroup);
-      const isCrimeSource = group?.source === "crime";
       const groupFields = group?.fields ?? [];
       const kpiFieldDefs = kpiFieldsForGroup(state.analyticsGroup);
-      const crimeFilters = state.crimeFilters;
-
-      // Units scoped by Division (when no explicit Unit filter) so KPIs/ranking match filters
-      let scopedUnits: string[] | null = null;
-      if (crimeFilters.unit) {
-        scopedUnits = [crimeFilters.unit];
-      } else if (state.filters.division) {
-        try {
-          scopedUnits = await loadCascadedUnitOptions(map, state.filters.division);
-        } catch {
-          scopedUnits = null;
-        }
-      }
-
-      // --- Map KPI bar: always Crime_Data totals ---
-      let mapIncidentKpis: KpiValue[] = MAP_CRIME_KPI_IDS.map((id) => ({
-        id,
-        label: labelForField(id),
-        value: null,
-      }));
-      try {
-        const mapAgg = await queryCrimeAggregates({
-          map,
-          fieldNames: [...MAP_CRIME_KPI_IDS],
-          crimeFilters,
-          units: scopedUnits,
-        });
-        mapIncidentKpis = MAP_CRIME_KPI_IDS.map((id) => ({
-          id,
-          label: labelForField(id),
-          value: Number.isFinite(mapAgg.totals[id]) ? mapAgg.totals[id]! : null,
-        }));
-      } catch {
-        /* Crime_Data optional until table is on the web map */
-      }
-
+      const mapIncidentKpis: KpiValue[] = [];
       let kpiValues: KpiValue[] = kpiFieldDefs.map((f) => ({
         id: f.id,
         label: f.label,
@@ -533,81 +345,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       const rankingLimit = getAppConfig().rankingRows;
       const rankingGeometry = state.selectionGeometry;
 
-      if (isCrimeSource) {
-        // Values live on Crime_Data.csv — not on boundary layer attributes
-        const allFieldIds = Array.from(
-          new Set([
-            ...kpiFieldDefs.map((f) => f.id),
-            ...groupFields.map((f) => f.id),
-            ...columnIds,
-          ]),
-        );
-        const crimeAgg = await queryCrimeAggregates({
-          map,
-          fieldNames: allFieldIds,
-          crimeFilters,
-          units: scopedUnits,
-        });
-
-        kpiValues = kpiFieldDefs.map((f) => ({
-          id: f.id,
-          label: f.label,
-          value: Number.isFinite(crimeAgg.totals[f.id]) ? crimeAgg.totals[f.id]! : null,
-        }));
-
-        composition = groupFields.map((f) => ({
-          id: f.id,
-          label: f.label,
-          value: Number.isFinite(crimeAgg.totals[f.id]) ? crimeAgg.totals[f.id]! : 0,
-        }));
-
-        const resolvedColumns = columnIds.map((id) => ({
-          id,
-          name: id,
-          label: labelForField(id),
-        }));
-        primaryId = resolvedColumns[0]?.id;
-        if (primaryId) {
-          const rows = await queryJoinedCrimeAttributes({
-            map,
-            level,
-            layer,
-            fieldNames: resolvedColumns.map((c) => c.name),
-            where,
-            geometry: rankingGeometry ?? undefined,
-            crimeFilters,
-            units: scopedUnits,
-            num: Math.min(50_000, Math.max(rankingLimit * 20, rankingLimit)),
-          });
-          const nameKey = level.nameField;
-          const byName = new Map<string, RankingRow>();
-          for (const row of rows) {
-            const name =
-              String(attrValue(row, nameKey) ?? attrValue(row, "Unit") ?? "").trim() || "—";
-            const columns: Record<string, number> = {};
-            for (const col of resolvedColumns) {
-              columns[col.id] = attrNumber(row, col.name);
-            }
-            const prev = byName.get(name);
-            if (!prev) {
-              byName.set(name, {
-                name,
-                value: columns[primaryId] ?? 0,
-                columns: { ...columns },
-              });
-              continue;
-            }
-            for (const col of resolvedColumns) {
-              prev.columns[col.id] = (prev.columns[col.id] ?? 0) + (columns[col.id] ?? 0);
-            }
-            prev.value = prev.columns[primaryId] ?? 0;
-          }
-          ranking = Array.from(byName.values())
-            .sort((a, b) => b.value - a.value)
-            .slice(0, rankingLimit);
-        }
-      } else {
-        // Admin tables (Division.csv / District.csv / …) joined to boundary geometry
+      { // Feature-layer attributes are the only indicator source.
+        // Admin tables (if present) are optional legacy enrichments; feature attributes remain primary.
         const schema = await schemaForLevel(map, level, layer);
         const nameField = resolveFieldName(schema, level.nameField) ?? level.nameField;
 
@@ -627,8 +366,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             fieldNames: kpiNames,
             where,
             geometry,
-            unitFilter: crimeFilters.unit,
-          });
+                      });
           kpiValues = kpiFieldDefs.map((f) => {
             const meta = kpiMeta.find((m) => m.id === f.id);
             const v = meta ? sums[meta.name] : undefined;
@@ -654,8 +392,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             fieldNames: compositionFields.map((f) => f.name),
             where,
             geometry,
-            unitFilter: crimeFilters.unit,
-          });
+                      });
           composition = compositionFields.map((f) => ({
             id: f.id,
             label: f.label,
@@ -678,8 +415,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             layer,
             where,
             geometry: rankingGeometry ?? undefined,
-            unitFilter: crimeFilters.unit,
-            num: Math.min(50_000, Math.max(rankingLimit * 20, rankingLimit)),
+                        num: Math.min(50_000, Math.max(rankingLimit * 20, rankingLimit)),
           });
           const byName = new Map<string, RankingRow>();
           for (const row of rows) {
@@ -708,29 +444,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
       }
 
-      // Trends for Crimes analytics (respect Unit / Year / Month filters)
-      let crimeTrends: { yearly: CrimeTrendPoint[]; monthly: CrimeTrendPoint[] } = {
-        yearly: [],
-        monthly: [],
-      };
-      try {
-        crimeTrends = await queryCrimeTrends({
-          map,
-          fieldNames: [...CRIME_TREND_FIELD_IDS],
-          crimeFilters,
-          units: scopedUnits,
-        });
-      } catch {
-        /* optional */
-      }
-
       if (requestId !== analyticsRequestId) return;
       set({
         kpis: kpiValues,
         mapIncidentKpis,
         ranking,
         composition,
-        crimeTrends,
         featureCount: count,
         analyticsLoading: false,
         analyticsMetric: primaryId ?? state.analyticsMetric,
@@ -822,7 +541,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   applySymbology: async () => {
     const map = getMapController();
     if (!map) return;
-    const { symLayerGroup, symFieldsByGroup, symScheme, symSizeField, crimeFilters } = get();
+    const { symLayerGroup, symFieldsByGroup, symScheme, symSizeField } = get();
     const symFields = symFieldsByGroup[symLayerGroup] ?? [];
     const symAdminLevel = "all" as const;
     if (!symFields.length) {
@@ -836,19 +555,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         throw new Error("No matching web map layers were found for that group / level.");
       }
 
-      // Crime fields → Crime_Data.csv; everything else → geometry layer attributes
-      // (same as the earlier working feature-class path).
-      const isCrimeField = (id: string) => {
-        for (const g of INDICATOR_GROUPS) {
-          if (g.source === "crime" && g.fields.some((f) => f.id === id)) return true;
-        }
-        return false;
-      };
-      const crimeFieldIds = symFields.filter(isCrimeField);
-      const adminFieldIds = symFields.filter((id) => !isCrimeField(id));
-      const hasCrime = crimeFieldIds.length > 0;
-      const hasAdmin = adminFieldIds.length > 0;
-
+      const adminFieldIds = symFields;
       let lastLegend: AppliedLegend | null = null;
 
       for (const layer of layers) {
@@ -869,22 +576,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           throw new Error(`Could not match admin level for layer "${layer.title}".`);
         }
 
-        // Schema: layer fields (indicators on geometry) + synthetic crime field infos
+        // Read indicator values directly from feature-layer attributes.
         const layerSchema = map.schemaOf(layer);
-        const schema: FieldInfo[] = [
-          ...layerSchema,
-          ...crimeFieldIds.map((id) => ({
-            name: id,
-            alias: labelForField(id),
-            type: "double" as const,
-          })),
-        ];
 
         const resolved = symFields
           .map((id) => {
-            if (isCrimeField(id)) {
-              return { id, name: id, label: labelForField(id) };
-            }
             const info = resolveField(layerSchema, id);
             return info ? { id, name: info.name, label: labelForField(id) } : null;
           })
@@ -900,13 +596,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         const aliases = Object.fromEntries(resolved.map((r) => [r.name, r.label]));
 
         let sizeName: string | null = null;
-        if (symSizeField) {
-          if (isCrimeField(symSizeField)) {
-            sizeName = symSizeField;
-          } else {
-            sizeName = resolveField(layerSchema, symSizeField)?.name ?? null;
-          }
-        }
+        if (symSizeField) sizeName = resolveField(layerSchema, symSizeField)?.name ?? null;
 
         // --- WORKING PATH: always outFields=["*"] so Chart layers never fail
         // with "Field name 'adm2_en' does not exist" when the level field is absent.
@@ -919,47 +609,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         let rows: Array<Record<string, unknown>> = features.map((f) => ({
           ...(f.attributes ?? {}),
         }));
-
-        // --- ADDITIONAL: join Crime_Data when crime indicators are selected ---
-        if (hasCrime) {
-          const crimeNames = crimeFieldIds.slice();
-          if (sizeName && isCrimeField(symSizeField) && !crimeNames.includes(sizeName)) {
-            crimeNames.push(sizeName);
-          }
-          try {
-            const crimeRows = await queryJoinedCrimeAttributes({
-              map,
-              level: levelMatch,
-              layer,
-              fieldNames: crimeNames,
-              where: "1=1",
-              crimeFilters,
-            });
-            // Crime_Data joins on Unit only; admin indicators stay on adm* rows
-            const unitOf = (row: Record<string, unknown>) =>
-              String(attrValue(row, "unit") ?? attrValue(row, "Unit") ?? "")
-                .trim()
-                .toLowerCase();
-            const crimeByUnit = new Map<string, Record<string, unknown>>();
-            for (const row of crimeRows) {
-              const u = unitOf(row);
-              if (u) crimeByUnit.set(u, row);
-            }
-
-            if (hasAdmin && rows.length) {
-              rows = rows.map((row) => {
-                const u = unitOf(row);
-                const crime = u ? crimeByUnit.get(u) : undefined;
-                return crime ? { ...row, ...crime } : row;
-              });
-            } else if (crimeRows.length) {
-              rows = crimeRows;
-            }
-          } catch (e) {
-            console.warn("[symbology] Crime_Data join failed", layer.title, e);
-            if (!hasAdmin) throw e;
-          }
-        }
 
         if (!rows.length) {
           throw new Error(
@@ -989,7 +638,6 @@ export const useAppStore = create<AppState>((set, get) => ({
           // Prefer in-place apply on the existing * Chart layer when fields live on it
           // (keeps pies inside Division/District/Upazila/Union groups — no new "(data)" layer).
           const needsJoin =
-            hasCrime ||
             fieldsMissingOnLayer(
               layerSchema.map((f) => ({ name: f.name })),
               valueFields,
@@ -1018,10 +666,6 @@ export const useAppStore = create<AppState>((set, get) => ({
               resolveKey("adm3_en") ||
               resolveKey("adm4_en") ||
               levelMatch.nameField;
-            // Crime-only charts: prefer Unit
-            if (hasCrime && !hasAdmin) {
-              keyField = resolveKey("unit") || resolveKey("Unit") || keyField;
-            }
             await map.applyJoinedChartRenderer({
               layer,
               rendererJson: built.renderer,
@@ -1039,7 +683,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             layerFieldInfos.find(
               (f) => f.name.toLowerCase() === levelMatch.nameField.toLowerCase(),
             )?.name ?? levelMatch.nameField;
-          const needsJoin = hasCrime || fieldsMissingOnLayer(
+          const needsJoin = fieldsMissingOnLayer(
             layerFieldInfos.map((f) => ({ name: f.name })),
             valueFields,
           );
