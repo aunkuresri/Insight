@@ -437,6 +437,7 @@ export function AnalyticsMapPreview() {
 
         let prevFilters = useAppStore.getState().filters;
         let prevApplied = useAppStore.getState().applied;
+        let prevKpiSymbologyFields = useAppStore.getState().kpiSymbologyFields;
         let prevUnit = useAppStore.getState().crimeFilters.unit;
         let prevSel = useAppStore.getState().selectionGeometry;
         unsubStore = useAppStore.subscribe((state) => {
@@ -447,9 +448,16 @@ export function AnalyticsMapPreview() {
             applyFiltersToPreview(webmap, state.filters, state.crimeFilters.unit);
             void zoomPreviewToFilters(view, webmap, state.filters, state.crimeFilters.unit);
           }
-          if (state.applied !== prevApplied) {
+          if (
+            state.applied !== prevApplied ||
+            state.kpiSymbologyFields !== prevKpiSymbologyFields
+          ) {
             prevApplied = state.applied;
-            syncPreviewRenderers(webmap);
+            prevKpiSymbologyFields = state.kpiSymbologyFields;
+            // Defer until the main map has committed its renderer changes.
+            window.requestAnimationFrame(() => {
+              if (!cancelled && webmap) syncPreviewRenderers(webmap);
+            });
           }
           if (!state.selectionGeometry && prevSel) {
             clearLocalHighlight();
