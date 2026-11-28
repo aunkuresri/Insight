@@ -590,101 +590,42 @@ export class MapController {
     return toFieldInfoFromEsri(layer.fields ?? []);
   }
 
-    async applyFilters(filters: LocationFilters): Promise<void> {
-    // Deepest selected admin filter (union > upazila > district > division).
-    // Coarser boundary/chart layers are hidden so e.g. selecting a Union does not
-    // leave the full Upazila polygon visible underneath.
-    const levelOrder = ADMIN_LEVELS.map((l) => l.id);
-    const deepestIdx = [...levelOrder]
-      .map((id, i) => (filters[id] ? i : -1))
-      .filter((i) => i >= 0)
-      .reduce((a, b) => Math.max(a, b), -1);
+  async applyFilters(filters: LocationFilters): Promise<void> {
+    const levelOrder = ADMIN_LEVELS.map((level) => level.id);
+    const deepestIdx = [...levelOrder].map((id, index) => filters[id] ? index : -1)
+      .filter((index) => index >= 0).reduce((a, b) => Math.max(a, b), -1);
 
-    for (const level of ADMIN_LEVELS) {
-        try {
-          const names = await this.namesForUnitOnLevel(level, unitTrim, filters);
-          if (names.length) namesByLevel.set(level.id, names);
-        } catch {
-          /* table optional */
-        }
-      }
-    }
-
-    for (let li = 0; li < ADMIN_LEVELS.length; li++) {
-      const level = ADMIN_LEVELS[li]!;
-      // Hide coarser levels when a finer filter is active (e.g. hide Upazila when Union is set).
-      const hideCoarser = deepestIdx >= 0 && li < deepestIdx;
-
+    for (let index = 0; index < ADMIN_LEVELS.length; index++) {
+      const level = ADMIN_LEVELS[index]!;
+      const hideCoarser = deepestIdx >= 0 && index < deepestIdx;
       for (const group of ["boundary", "chart"] as LayerGroupId[]) {
         const layer = this.findLayer(level.layerTitles[group]);
         if (!layer) continue;
-
-        let expression: string;
-        if (hideCoarser) {
-          expression = "1=0";
-        } else {
-          const schema = this.schemaOf(layer);
-          const fieldNames = schema.map((f) => f.name);
-          const hasUnit = schema.some((f) => f.name.toLowerCase() === "unit");
-          // Only use adm* fields that exist on THIS layer (Chart layers may lack some)
-          expression = whereForLevel(level, filters, fieldNames) || "1=1";
-          if (unitTrim && hasUnit) {
-            const unitField =
-              schema.find((f) => f.name.toLowerCase() === "unit")?.name ?? "unit";
-            const unitClause = `${unitField} = '${unitTrim.replaceAll("'", "''")}'`;
-            expression =
-              expression && expression !== "1=1"
-                ? `(${expression}) AND (${unitClause})`
-                : unitClause;
-          } else if (unitTrim && !hasUnit) {
-            const names = namesByLevel.get(level.id) ?? [];
-            const nameFieldOnLayer =
-              schema.find((f) => f.name.toLowerCase() === level.nameField.toLowerCase())?.name ??
-              null;
-            if (names.length && nameFieldOnLayer) {
-              const inList = names
-                .map((n) => `'${n.replaceAll("'", "''")}'`)
-                .join(",");
-              const nameClause = `${nameFieldOnLayer} IN (${inList})`;
-              expression =
-                expression && expression !== "1=1"
-                  ? `(${expression}) AND (${nameClause})`
-                  : nameClause;
-            }
-          }
-          if (!expression) expression = "1=1";
-        }
-
+        const fields = this.schemaOf(layer).map((field) => field.name);
+        const expression = hideCoarser ? "1=0" : (whereForLevel(level, filters, fields) || "1=1");
         layer.definitionExpression = expression;
-        try {
-          (layer as { refresh?: () => void }).refresh?.();
-        } catch {
-          /* optional */
-        }
-
-        // Client-side joined chart layers must follow the same filter
+        try { (layer as { refresh?: () => void }).refresh?.(); } catch { /* optional */ }
         const joined = this.joinedChartLayers.get(layer.id);
         if (joined?.layer) {
-          const jl = joined.layer as EsriLayer & {
-            definitionExpression?: string;
-            refresh?: () => void;
-          };
-          jl.definitionExpression = expression;
-          try {
-            jl.refresh?.();
-          } catch {
-            /* optional */
-          }
-          // Hide joined chart when parent chart is hidden (coarser level)
-          if (hideCoarser) {
-            jl.visible = false;
-          } else {
-            jl.visible = true;
-          }
+          const joinedLayer = joined.layer as EsriLayer & { definitionExpression?: string; refresh?: () => void };
+          joinedLayer.definitionExpression = expression;
+          try { joinedLayer.refresh?.(); } catch { /* optional */ }
+          joinedLayer.visible = !hideCoarser;
         }
       }
     }
     await this.zoomToFilters(filters);
+  }
+
+  async zoomToFilters(filters: LocationFilters): Promise<void> {
+    if (!this.view) return;
+    const deepest = deepestFilter(filters);
+    if (!deepest) {
+      try { await this.view.goTo({ center: [90.4, 23.7], scale: 7_500_000 }, { duration: 500 }); } catch { /* ignore */ }
+      return;
+    }
+    const value = filters[deepest.id];
+    if (value) await this.zoomToName(deepest.id, value);
   }
 
   async zoomToLevel(levelId: AdminLevelId): Promise<void> {
