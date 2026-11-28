@@ -34,6 +34,8 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
     };
   }, [openId]);
 
+  const hasFilter = Object.values(filters).some(Boolean);
+
   const selectValue = (levelId: AdminLevelId, name: string | null) => {
     void setFilter(levelId, name);
     setOpenId(null);
@@ -185,7 +187,7 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
             void setFilter("district", event.target.value || null);
           }}
         >
-          <option value="">{districtReady ? "All districts" : "Select Unit first"}</option>
+          <option value="">{districtReady ? "All districts" : "Select Division first"}</option>
           {(options.district ?? []).map((name) => (
             <option key={name} value={name}>
               {name}
@@ -228,7 +230,6 @@ export function LocationFilters({ variant = "panel" }: LocationFiltersProps) {
         </select>
       </label>
 
-      {dateControl}
 
       {hasFilter ? (
         <div className="clear-row">
