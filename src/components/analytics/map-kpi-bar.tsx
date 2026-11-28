@@ -57,9 +57,7 @@ export function MapKpiBar() {
       return {
         id: `kpi-slot-${index}`,
         fieldId: id,
-        label: isApplied || !defaults.some((item) => item.id.toLowerCase() === id.toLowerCase())
-          ? (result?.label ?? labelForField(id))
-          : (defaults[index]?.label ?? labelForField(id)),
+        label: result?.label ?? labelForField(id),
         value: result?.value ?? null,
       };
     });
