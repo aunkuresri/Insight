@@ -1,28 +1,53 @@
 import { useMemo } from "react";
-import { kpiFieldsForGroup } from "@/config/indicators";
+import { labelForField } from "@/config/indicators";
 import { formatNumber } from "@/lib/utils";
 import { useAppStore } from "@/store/app-store";
 
-/** Persistent overview cards. Their layout stays mounted while values refresh. */
+type Card = { id: string; label: string; value: number | null; instruction?: string };
+
+/** Persistent KPI cards; applied symbology changes their indicator fields. */
 export function MapKpiBar() {
   const kpis = useAppStore((state) => state.kpis);
   const loading = useAppStore((state) => state.analyticsLoading);
-  const group = useAppStore((state) => state.analyticsGroup);
+  const appliedGroup = useAppStore((state) => state.kpiSymbologyGroup);
+  const appliedFields = useAppStore((state) => state.kpiSymbologyFields);
 
-  // Always reserve the same five card slots. Use the selected group's field
-  // definitions as labels so an empty/loading result never removes the strip.
-  const cards = useMemo(() => {
-    const definitions = kpiFieldsForGroup(group).slice(0, 5);
-    return Array.from({ length: 5 }, (_, index) => {
-      const definition = definitions[index];
-      const result = definition ? kpis.find((item) => item.id === definition.id) : undefined;
+  const cards = useMemo<Card[]>(() => {
+    if (!appliedGroup) {
+      const defaults = [
+        { id: "crime", label: "Crime" },
+        { id: "judgmental", label: "Judgmental" },
+        { id: "resilience", label: "Resilience" },
+        { id: "total_death", label: "Death" },
+        { id: "total_injured", label: "Injured" },
+      ];
+      return defaults.map((field) => ({
+        ...field,
+        value: kpis.find((item) => item.id.toLowerCase() === field.id.toLowerCase())?.value ?? null,
+      }));
+    }
+
+    const limit = appliedGroup === "boundary" ? 2 : 3;
+    const selected = (appliedFields[appliedGroup] ?? []).slice(0, limit);
+    const instruction = `Apply symbology to ${appliedGroup === "boundary" ? "Boundary" : "Chart"}`;
+    return Array.from({ length: limit }, (_, index) => {
+      const id = selected[index];
+      if (!id) {
+        return {
+          id: `symbology-slot-${index}`,
+          label: "No indicator applied",
+          value: null,
+          instruction,
+        };
+      }
+      const result = kpis.find((item) => item.id.toLowerCase() === id.toLowerCase());
       return {
-        id: `kpi-slot-${index}`,
-        label: definition?.label ?? result?.label ?? "Indicator",
+        id: `symbology-slot-${index}`,
+        label: result?.label ?? labelForField(id),
         value: result?.value ?? null,
       };
     });
-  }, [group, kpis]);
+  }, [appliedFields, appliedGroup, kpis]);
 
   const tones = ["blue", "green", "yellow", "red", "blue"] as const;
   return (
@@ -40,9 +65,9 @@ export function MapKpiBar() {
               <p className="map-kpi-card-label">{card.label}</p>
             </div>
             <strong className="map-kpi-card-value tabular-nums">
-              {card.value == null ? (loading ? "…" : "—") : formatNumber(card.value)}
+              {card.instruction ? "—" : card.value == null ? (loading ? "…" : "—") : formatNumber(card.value)}
             </strong>
-            <p className="map-kpi-card-insight">Feature-layer attribute</p>
+            <p className="map-kpi-card-insight">{card.instruction ?? "Feature-layer attribute"}</p>
           </article>
         ))}
       </div>
