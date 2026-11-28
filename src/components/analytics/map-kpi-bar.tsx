@@ -12,7 +12,7 @@ import {
   Users,
   ChartNoAxesColumn,
 } from "lucide-react";
-import { labelForField } from "@/config/indicators";
+import { labelForField, uniqueKpiDisplayIds } from "@/config/indicators";
 import { formatNumber } from "@/lib/utils";
 import { useAppStore } from "@/store/app-store";
 
@@ -50,16 +50,16 @@ export function MapKpiBar() {
     const boundaryFields = (appliedFields.boundary ?? []).slice(0, 2);
     const chartFields = (appliedFields.chart ?? []).slice(0, 3);
 
-    return defaults.map((fallback, index) => {
-      const appliedId = index < 2
-        ? boundaryFields[index]
-        : chartFields[index - 2];
-      const id = appliedId ?? fallback.id;
+    const displayIds = uniqueKpiDisplayIds(boundaryFields, chartFields);
+    return displayIds.map((id, index) => {
       const result = kpis.find((item) => item.id.toLowerCase() === id.toLowerCase());
+      const isApplied = (index < 2 && boundaryFields[index] != null) || (index >= 2 && chartFields[index - 2] != null);
       return {
         id: `kpi-slot-${index}`,
         fieldId: id,
-        label: appliedId ? (result?.label ?? labelForField(appliedId)) : fallback.label,
+        label: isApplied || !defaults.some((item) => item.id.toLowerCase() === id.toLowerCase())
+          ? (result?.label ?? labelForField(id))
+          : (defaults[index]?.label ?? labelForField(id)),
         value: result?.value ?? null,
       };
     });
