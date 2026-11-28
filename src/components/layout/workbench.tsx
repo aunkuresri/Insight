@@ -1,6 +1,5 @@
 import { useEffect } from "react";
 import { AnalyticsWindow } from "@/components/analytics/analytics-window";
-import { MapKpiBar } from "@/components/analytics/map-kpi-bar";
 import { DataUpdateWindow } from "@/components/data-update/data-update-window";
 import { AppHeader } from "@/components/layout/app-header";
 import { RightPanel } from "@/components/layout/right-panel";
@@ -46,7 +45,6 @@ export function Workbench() {
       <div className="workspace">
         {leftOpen ? <SymbologyPanel /> : null}
         <main className="map-stage">
-          <MapKpiBar />
           <div className="map-stage-body">
             <div className="map-pane-wrap">
               <MapPane />
