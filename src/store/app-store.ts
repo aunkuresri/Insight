@@ -153,7 +153,10 @@ function nextFilters(current: LocationFilters, level: AdminLevelId, value: strin
   return next;
 }
 
-const initialGroup = getAppConfig().defaultAnalyticsGroup;
+const configuredInitialGroup = getAppConfig().defaultAnalyticsGroup;
+const initialGroup = INDICATOR_GROUPS.some((group) => group.id === configuredInitialGroup)
+  ? configuredInitialGroup
+  : (INDICATOR_GROUPS[0]?.id ?? configuredInitialGroup);
 const initialColumns = defaultRankingColumns(initialGroup);
 
 let analyticsRequestId = 0;
