@@ -654,6 +654,10 @@ export class MapController {
     return this.extentOverride ?? this.view?.extent ?? null;
   }
 
+  setExtentOverride(extent: unknown | null): void {
+    this.extentOverride = extent;
+  }
+
   async zoomToFilters(filters: LocationFilters): Promise<void> {
     if (!this.view) return;
     const deepest = deepestFilter(filters);
