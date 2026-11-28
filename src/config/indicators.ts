@@ -21,7 +21,6 @@ export type IndicatorGroup = {
   description: string;
   fields: IndicatorField[];
   /** When true, values come from Crime_Data (Unit × year × month), not admin tables. */
-  source?: "admin" | "crime";
 };
 
 /** Composition chart definition for the analytics panel. */
@@ -48,27 +47,6 @@ export const INDICATOR_GROUPS: IndicatorGroup[] = [
       { id: "total_death", label: "Death" },
       { id: "total_injured", label: "Injured" },
       { id: "dominant_count", label: "Dominant Count" },
-    ],
-  },
-  {
-    id: "Crimes",
-    label: "Crimes",
-    description: "Crime types from Crime_Data (by police Unit, year, month)",
-    source: "crime",
-    fields: [
-      { id: "total_cases", label: "Total Cases" },
-      { id: "dacoity", label: "Dacoity" },
-      { id: "robbery", label: "Robbery" },
-      { id: "murder", label: "Murder" },
-      { id: "speedy_trial", label: "Speedy Trial" },
-      { id: "riot", label: "Riot" },
-      { id: "woman_child_repression", label: "Woman & Child Repression" },
-      { id: "kidnapping", label: "Kidnapping" },
-      { id: "police_assault", label: "Police Assault" },
-      { id: "burglary", label: "Burglary" },
-      { id: "theft", label: "Theft" },
-      { id: "other_cases", label: "Other Cases" },
-      { id: "recovery_cases", label: "Recovery Cases" },
     ],
   },
   {
@@ -141,14 +119,6 @@ export const KPI_FIELDS_BY_GROUP: Record<string, string[]> = {
     "total_death",
     "total_injured",
   ],
-  Crimes: [
-    "total_cases",
-    "murder",
-    "robbery",
-    "dacoity",
-    "theft",
-    "woman_child_repression",
-  ],
   Demography: [
     "Population",
     "Floating_Population",
@@ -196,31 +166,6 @@ export const COMPOSITION_CHARTS: Record<string, CompositionChartDef[]> = {
       description: "Injured and death",
       type: "pie",
       fieldIds: ["total_injured", "total_death"],
-    },
-  ],
-  Crimes: [
-    {
-      id: "crime-major",
-      title: "Major crimes",
-      description: "Murder, robbery, dacoity, theft",
-      type: "pie",
-      fieldIds: ["murder", "robbery", "dacoity", "theft"],
-    },
-    {
-      id: "crime-other",
-      title: "Other case types",
-      description: "Burglary, kidnapping, repression, recovery",
-      type: "pie",
-      fieldIds: [
-        "burglary",
-        "kidnapping",
-        "woman_child_repression",
-        "police_assault",
-        "riot",
-        "speedy_trial",
-        "other_cases",
-        "recovery_cases",
-      ],
     },
   ],
   Demography: [
