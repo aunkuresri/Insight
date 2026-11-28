@@ -282,6 +282,15 @@ export function AnalyticsMapPreview() {
           throw new Error("The main map is not ready to open Indicator Analytics.");
         }
         webmap = mainView.map.clone();
+        // A cloned ArcGIS WebMap can be in the not-loaded state even when its source
+        // map is already live. Load it explicitly before attaching it to a MapView.
+        // Otherwise MapView.when() may reject and leave the analytics panel blank.
+        await webmap.load?.();
+        if (cancelled || !hostRef.current) {
+          webmap.destroy?.();
+          webmap = null;
+          return;
+        }
 
         const viewpoint = mainView.viewpoint?.clone();
 
