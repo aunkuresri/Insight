@@ -341,7 +341,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const rankingGeometry = state.selectionGeometry;
 
       { // Feature-layer attributes are the only indicator source.
-        // Admin tables (if present) are optional legacy enrichments; feature attributes remain primary.
+        // All values are sourced from the selected feature layer attributes.
         const schema = await schemaForLevel(map, level, layer);
         const nameField = resolveFieldName(schema, level.nameField) ?? level.nameField;
 
