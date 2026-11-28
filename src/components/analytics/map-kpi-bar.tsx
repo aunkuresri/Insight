@@ -13,41 +13,29 @@ export function MapKpiBar() {
   const appliedFields = useAppStore((state) => state.kpiSymbologyFields);
 
   const cards = useMemo<Card[]>(() => {
-    if (!appliedGroup) {
-      const defaults = [
-        { id: "crime", label: "Crime" },
-        { id: "judgmental", label: "Judgmental" },
-        { id: "resilience", label: "Resilience" },
-        { id: "total_death", label: "Death" },
-        { id: "total_injured", label: "Injured" },
-      ];
-      return defaults.map((field) => ({
-        ...field,
-        value: kpis.find((item) => item.id.toLowerCase() === field.id.toLowerCase())?.value ?? null,
-      }));
-    }
+    const defaults = [
+      { id: "crime", label: "Crime" },
+      { id: "judgmental", label: "Judgmental" },
+      { id: "resilience", label: "Resilience" },
+      { id: "total_death", label: "Death" },
+      { id: "total_injured", label: "Injured" },
+    ];
+    const boundaryFields = (appliedFields.boundary ?? []).slice(0, 2);
+    const chartFields = (appliedFields.chart ?? []).slice(0, 3);
 
-    const limit = appliedGroup === "boundary" ? 2 : 3;
-    const selected = (appliedFields[appliedGroup] ?? []).slice(0, limit);
-    const instruction = `Apply symbology to ${appliedGroup === "boundary" ? "Boundary" : "Chart"}`;
-    return Array.from({ length: limit }, (_, index) => {
-      const id = selected[index];
-      if (!id) {
-        return {
-          id: `symbology-slot-${index}`,
-          label: "No indicator applied",
-          value: null,
-          instruction,
-        };
-      }
+    return defaults.map((fallback, index) => {
+      const appliedId = index < 2
+        ? boundaryFields[index]
+        : chartFields[index - 2];
+      const id = appliedId ?? fallback.id;
       const result = kpis.find((item) => item.id.toLowerCase() === id.toLowerCase());
       return {
-        id: `symbology-slot-${index}`,
-        label: result?.label ?? labelForField(id),
+        id: `kpi-slot-${index}`,
+        label: appliedId ? (result?.label ?? labelForField(appliedId)) : fallback.label,
         value: result?.value ?? null,
       };
     });
-  }, [appliedFields, appliedGroup, kpis]);
+  }, [appliedFields, kpis]);
 
   const tones = ["blue", "green", "yellow", "red", "blue"] as const;
   return (
