@@ -527,11 +527,8 @@ export function AnalyticsMapPreview() {
       }
       view = null;
 
-      try {
-        webmap?.destroy?.();
-      } catch {
-        /* ignore */
-      }
+      // The WebMap belongs to the main map controller and must not be
+      // destroyed when the analytics preview closes.
       webmap = null;
 
       restoreMainMap();
