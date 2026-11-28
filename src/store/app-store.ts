@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { getAppConfig } from "@/config/app-config";
-import { INDICATOR_GROUPS, allIndicatorFields, kpiFieldsForGroup, labelForField } from "@/config/indicators";
+import { INDICATOR_GROUPS, allIndicatorFields, kpiFieldsForGroup, labelForField, uniqueKpiDisplayIds } from "@/config/indicators";
 import {
   ADMIN_LEVELS,
   emptyFilters,
@@ -331,14 +331,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       const group = INDICATOR_GROUPS.find((g) => g.id === state.analyticsGroup);
       const groupFields = group?.fields ?? [];
-      const defaultKpiIds = ["crime", "judgmental", "resilience", "total_death", "total_injured"];
       const boundaryKpiIds = (state.kpiSymbologyFields.boundary ?? []).slice(0, 2);
       const chartKpiIds = (state.kpiSymbologyFields.chart ?? []).slice(0, 3);
-      const displayKpiIds = defaultKpiIds.map((defaultId, index) =>
-        index < 2
-          ? (boundaryKpiIds[index] ?? defaultId)
-          : (chartKpiIds[index - 2] ?? defaultId),
-      );
+      const displayKpiIds = uniqueKpiDisplayIds(boundaryKpiIds, chartKpiIds);
       const kpiFieldDefs = displayKpiIds.map((id) => ({ id, label: labelForField(id) }));
       let kpiValues: KpiValue[] = kpiFieldDefs.map((f) => ({
         id: f.id,
