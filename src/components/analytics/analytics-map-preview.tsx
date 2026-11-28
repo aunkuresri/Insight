@@ -110,15 +110,23 @@ function syncPreviewRenderers(webmap: PreviewWebMap): void {
   const ctrl = getMapController();
   if (!ctrl) return;
   try {
+    const sourceLayers = ctrl.featureLayers();
     const byTitle = new Map(
-      ctrl.featureLayers().map((layer) => [(layer.title || "").trim().toLowerCase(), layer] as const),
+      sourceLayers.map((source) => [(source.title || "").trim().toLowerCase(), source] as const),
     );
     for (const layer of webmap.allLayers.toArray()) {
       if (layer.type !== "feature") continue;
-      const source = byTitle.get((layer.title || "").trim().toLowerCase());
+      const title = (layer.title || "").trim().toLowerCase();
+      // Joined chart data layers are named "<chart layer> (data)" on the main map.
+      // Prefer that applied renderer when present; otherwise use the source layer.
+      const joinedSource = byTitle.get(`${title} (data)`);
+      const source = joinedSource ?? byTitle.get(title);
       if (!source) continue;
       if (source.renderer !== undefined) layer.renderer = source.renderer;
-      if (typeof source.visible === "boolean") layer.visible = source.visible;
+      // A joined client chart layer replaces the hidden service chart layer on the main
+      // map, so keep the corresponding preview layer visible while sharing its renderer.
+      if (joinedSource && /chart/i.test(title)) layer.visible = true;
+      else if (typeof source.visible === "boolean") layer.visible = source.visible;
       if (typeof source.opacity === "number") layer.opacity = source.opacity;
       layer.popupEnabled = !/chart/i.test(layer.title || "");
       if (!/chart/i.test(layer.title || "")) layer.outFields = ["*"];
