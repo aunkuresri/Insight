@@ -717,6 +717,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             : "Symbology applied.",
         },
       });
+      void get().refreshAnalytics();
     } catch (err) {
       set({
         symApplying: false,
@@ -740,6 +741,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       toast: { kind: "info", message: `${target} symbology reset.` },
     });
     map?.syncLegendFilter?.(applied);
+    void get().refreshAnalytics();
   },
   zoomToLevel: async (level) => {
     const map = getMapController();
