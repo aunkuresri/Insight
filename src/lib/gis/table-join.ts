@@ -196,8 +196,6 @@ export async function queryJoinedAttributes(options: {
   geometry?: unknown | null;
 }): Promise<Array<Record<string, unknown>>> {
   const { map, level, layer, where, outFields, orderByFields, num, geometry } = options;
-  const table = findAdminTable(map, level.id);
-
   const layerFeatures = await map.queryAttributes(layer, {
     where: where || layer.definitionExpression || "1=1",
     outFields: ["*"],
@@ -269,15 +267,6 @@ export async function schemaForLevel(
   level: AdminLevel,
   layer: EsriLayer,
 ): Promise<FieldInfo[]> {
-  const table = findAdminTable(map, level.id);
-  const layerFields = toFieldInfoFromEsri(layer.fields ?? []);
-  if (!table) return layerFields;
-  const { fields: tableFields } = await loadTableRows(map, table);
-  const byLower = new Map<string, FieldInfo>();
-  for (const f of layerFields) byLower.set(f.name.toLowerCase(), f);
-  for (const f of tableFields) {
-    if (!byLower.has(f.name.toLowerCase())) byLower.set(f.name.toLowerCase(), f);
-  }
-  return Array.from(byLower.values());
+  return toFieldInfoFromEsri(layer.fields ?? []);
 }
 
