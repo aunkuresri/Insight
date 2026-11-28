@@ -93,7 +93,6 @@ type AppState = {
   analyticsMetric: string;
   rankingColumns: string[];
   kpis: KpiValue[];
-  mapIncidentKpis: KpiValue[];
   ranking: RankingRow[];
   composition: CompositionSlice[];
   featureCount: number;
@@ -170,7 +169,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   analyticsMetric: initialColumns[0] ?? getAppConfig().defaultMetric,
   rankingColumns: initialColumns,
   kpis: [],
-  mapIncidentKpis: [],
   ranking: [],
   composition: [],
   featureCount: 0,
@@ -327,7 +325,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       const group = INDICATOR_GROUPS.find((g) => g.id === state.analyticsGroup);
       const groupFields = group?.fields ?? [];
       const kpiFieldDefs = kpiFieldsForGroup(state.analyticsGroup);
-      const mapIncidentKpis: KpiValue[] = [];
       let kpiValues: KpiValue[] = kpiFieldDefs.map((f) => ({
         id: f.id,
         label: f.label,
@@ -445,7 +442,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (requestId !== analyticsRequestId) return;
       set({
         kpis: kpiValues,
-        mapIncidentKpis,
         ranking,
         composition,
         featureCount: count,
@@ -553,7 +549,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         throw new Error("No matching web map layers were found for that group / level.");
       }
 
-      const adminFieldIds = symFields;
       let lastLegend: AppliedLegend | null = null;
 
       for (const layer of layers) {
