@@ -1,9 +1,37 @@
 import { useMemo } from "react";
+import {
+  Activity,
+  BriefcaseBusiness,
+  GraduationCap,
+  HeartPulse,
+  House,
+  MapPinned,
+  Scale,
+  ShieldAlert,
+  Skull,
+  Users,
+  ChartNoAxesColumn,
+} from "lucide-react";
 import { labelForField } from "@/config/indicators";
 import { formatNumber } from "@/lib/utils";
 import { useAppStore } from "@/store/app-store";
 
-type Card = { id: string; label: string; value: number | null; instruction?: string };
+type Card = { id: string; fieldId: string; label: string; value: number | null };
+
+function iconForIndicator(fieldId: string) {
+  const id = fieldId.toLowerCase();
+  if (id.includes("crime") || id.includes("incident") || id.includes("dominant")) return ShieldAlert;
+  if (id.includes("judgment")) return Scale;
+  if (id.includes("resilien")) return Activity;
+  if (id.includes("death")) return Skull;
+  if (id.includes("injur")) return HeartPulse;
+  if (id.includes("population") || id.includes("age_") || id.includes("religion") || id.includes("male_") || id.includes("female_")) return Users;
+  if (id.includes("household")) return House;
+  if (id.includes("school") || id.includes("college") || id.includes("university") || id.includes("madrasha") || id.includes("kindergarten") || id.includes("educational")) return GraduationCap;
+  if (id.includes("employment") || id.includes("youth") || id.includes("job") || id.includes("working")) return BriefcaseBusiness;
+  if (id.includes("market") || id.includes("poi")) return MapPinned;
+  return ChartNoAxesColumn;
+}
 
 /** Persistent KPI cards; applied symbology changes their indicator fields. */
 export function MapKpiBar() {
@@ -31,6 +59,7 @@ export function MapKpiBar() {
       const result = kpis.find((item) => item.id.toLowerCase() === id.toLowerCase());
       return {
         id: `kpi-slot-${index}`,
+        fieldId: id,
         label: appliedId ? (result?.label ?? labelForField(appliedId)) : fallback.label,
         value: result?.value ?? null,
       };
@@ -47,15 +76,18 @@ export function MapKpiBar() {
             className={`map-kpi-card map-kpi-card--${tones[index % tones.length]}`}
           >
             <div className="map-kpi-card-head">
-              <span className="map-kpi-card-icon" aria-hidden>
-                <calcite-icon icon="chart-bar" scale="l" />
+              <span className="map-kpi-card-icon" aria-hidden="true">
+                {(() => {
+                  const IndicatorIcon = iconForIndicator(card.fieldId);
+                  return <IndicatorIcon size={20} strokeWidth={2} />;
+                })()}
               </span>
               <p className="map-kpi-card-label">{card.label}</p>
             </div>
             <strong className="map-kpi-card-value tabular-nums">
               {card.instruction ? "—" : card.value == null ? (loading ? "…" : "—") : formatNumber(card.value)}
             </strong>
-            <p className="map-kpi-card-insight">{card.instruction ?? "Feature-layer attribute"}</p>
+
           </article>
         ))}
       </div>
