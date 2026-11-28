@@ -410,7 +410,7 @@ export class MapController {
           anyLayer.listMode = "show";
         }
         // Keep hosted tables out of the operational layer list noise
-        if (anyLayer.isTable || /csv|crime_data/i.test(layer.title || "")) {
+        if (anyLayer.isTable || /csv/i.test(layer.title || "")) {
           anyLayer.listMode = anyLayer.listMode || "hide";
         }
       } catch {
@@ -590,13 +590,7 @@ export class MapController {
     return toFieldInfoFromEsri(layer.fields ?? []);
   }
 
-  /**
-   * Apply admin + Unit filters to all boundary/chart layers.
-   * Unit is applied when the layer has a Unit field; otherwise names matching
-   * that Unit are loaded from the hosted admin table and used in an IN clause.
-   */
-  async applyFilters(filters: LocationFilters, unit?: string | null): Promise<void> {
-    const unitTrim = unit?.trim() || null;
+    async applyFilters(filters: LocationFilters): Promise<void> {
     // Deepest selected admin filter (union > upazila > district > division).
     // Coarser boundary/chart layers are hidden so e.g. selecting a Union does not
     // leave the full Upazila polygon visible underneath.
@@ -606,10 +600,7 @@ export class MapController {
       .filter((i) => i >= 0)
       .reduce((a, b) => Math.max(a, b), -1);
 
-    // Pre-load name lists per level when Unit is set but may not exist on geometry.
-    const namesByLevel = new Map<string, string[]>();
-    if (unitTrim) {
-      for (const level of ADMIN_LEVELS) {
+    for (const level of ADMIN_LEVELS) {
         try {
           const names = await this.namesForUnitOnLevel(level, unitTrim, filters);
           if (names.length) namesByLevel.set(level.id, names);
@@ -693,332 +684,7 @@ export class MapController {
         }
       }
     }
-    await this.zoomToFilters(filters, unitTrim);
-  }
-
-  /**
-   * Admin feature names at a level that belong to the given Unit.
-   * Prefers geometry boundary layer attributes (Unit / Custom_Unit_Code on layer);
-   * falls back to optional hosted admin table when present.
-   */
-  private async namesForUnitOnLevel(
-    level: (typeof ADMIN_LEVELS)[number],
-    unit: string,
-    filters: LocationFilters,
-  ): Promise<string[]> {
-    const unitEsc = unit.replaceAll("'", "''");
-    const clauses = [`Unit = '${unitEsc}'`];
-    if (filters.division && level.id !== "division") {
-      clauses.push(`adm1_en = '${filters.division.replaceAll("'", "''")}'`);
-    }
-    if (filters.district && (level.id === "upazila" || level.id === "union")) {
-      clauses.push(`adm2_en = '${filters.district.replaceAll("'", "''")}'`);
-    }
-    if (filters.upazila && level.id === "union") {
-      clauses.push(`adm3_en = '${filters.upazila.replaceAll("'", "''")}'`);
-    }
-    const where = clauses.join(" AND ");
-
-    const collect = async (source: EsriLayer | null): Promise<string[]> => {
-      if (!source) return [];
-      try {
-        const features = await this.queryAttributes(source, {
-          where,
-          outFields: ["*"],
-          returnGeometry: false,
-          returnDistinctValues: true,
-          ignoreDefinitionExpression: true,
-          num: 5000,
-        });
-        const names = new Set<string>();
-        for (const f of features) {
-          const v = f.attributes?.[level.nameField];
-          if (v != null && String(v).trim()) names.add(String(v).trim());
-        }
-        return Array.from(names);
-      } catch {
-        return [];
-      }
-    };
-
-    // Prefer boundary layer (indicators + Unit live on geometry in the new web map)
-    const fromBoundary = await collect(this.findLayer(level.layerTitles.boundary));
-    if (fromBoundary.length) return fromBoundary;
-
-    // Legacy optional hosted admin table
-    return collect(this.findLayer(level.tableTitle));
-  }
-
-  async applyEdits(
-    layer: EsriLayer,
-    updates: Array<{ attributes: Record<string, unknown> }>,
-  ): Promise<{ updated: number }> {
-    if (!updates.length) return { updated: 0 };
-
-    const oidField = this.resolveObjectIdFieldName(layer);
-
-    const normalized = updates.map((u) => {
-      const attrs = { ...(u.attributes ?? {}) };
-      let oid: unknown = undefined;
-      for (const key of Object.keys(attrs)) {
-        if (key.toLowerCase() === "objectid" || key.toLowerCase() === "fid" || key.toLowerCase() === "oid") {
-          oid = attrs[key];
-          delete attrs[key];
-        }
-      }
-      if (oid == null && oidField && attrs[oidField] != null) {
-        oid = attrs[oidField];
-      }
-      if (oid != null && oidField) {
-        attrs[oidField] = oid;
-      }
-      for (const key of Object.keys(attrs)) {
-        if (
-          key !== oidField &&
-          (key.toLowerCase() === "objectid" || key.toLowerCase() === "fid" || key.toLowerCase() === "oid")
-        ) {
-          delete attrs[key];
-        }
-      }
-      return { attributes: attrs };
-    });
-
-    // REST applyEdits — exact field names (avoids JS API OBJECTID rewrite).
-    const layerUrl = typeof layer.url === "string" ? layer.url.replace(/\/$/, "") : "";
-    if (layerUrl && /\/FeatureServer\/\d+$/i.test(layerUrl)) {
-      return this.applyEditsRest(layer, layerUrl, oidField, normalized);
-    }
-
-    if (typeof layer.applyEdits !== "function") {
-      throw new Error(
-        `Layer "${layer.title}" does not support applyEdits. Confirm the feature service allows updates.`,
-      );
-    }
-    try {
-      (layer as { objectIdField?: string }).objectIdField = oidField;
-    } catch {
-      /* ignore */
-    }
-    const result = await layer.applyEdits({ updateFeatures: normalized });
-    const rows = result?.updateFeatureResults ?? [];
-    const failed = rows.filter((r) => r.error);
-    if (failed.length === rows.length && rows.length > 0) {
-      const first = failed[0]?.error;
-      let detail = "";
-      if (first && typeof first === "object") {
-        const e = first as Record<string, unknown>;
-        detail = String(e.message ?? e.description ?? e.details ?? "").trim();
-      } else if (typeof first === "string") {
-        detail = first.trim();
-      }
-      throw new Error(
-        detail
-          ? `Edit failed on "${layer.title}": ${detail}`
-          : `All ${failed.length} edit(s) failed on "${layer.title}". Sign in to ArcGIS with edit rights, or enable editing on the service.`,
-      );
-    }
-    return { updated: rows.filter((r) => !r.error).length || updates.length };
-  }
-
-  /** REST applyEdits — same path as Pro toolbox fl.edit_features. */
-  private async applyEditsRest(
-    layer: EsriLayer,
-    layerUrl: string,
-    oidField: string,
-    normalized: Array<{ attributes: Record<string, unknown> }>,
-  ): Promise<{ updated: number }> {
-    let token = "";
-    try {
-      const IdentityManager = await import("@arcgis/core/identity/IdentityManager.js");
-      const im = (
-        IdentityManager as {
-          default: {
-            findCredential?: (url: string) => { token?: string } | null;
-            checkSignInStatus?: (url: string) => Promise<{ token?: string }>;
-          };
-        }
-      ).default;
-      const cred = im.findCredential?.(layerUrl) ?? null;
-      if (cred?.token) {
-        token = cred.token;
-      } else if (typeof im.checkSignInStatus === "function") {
-        try {
-          const signed = await im.checkSignInStatus(layerUrl);
-          if (signed?.token) token = signed.token;
-        } catch {
-          /* anonymous */
-        }
-      }
-    } catch {
-      /* identity optional */
-    }
-
-    const BATCH = 250;
-    let updated = 0;
-    const errors: string[] = [];
-
-    for (let i = 0; i < normalized.length; i += BATCH) {
-      const batch = normalized.slice(i, i + BATCH);
-      const body = new URLSearchParams();
-      body.set("f", "json");
-      body.set("rollbackOnFailure", "false");
-      body.set("updates", JSON.stringify(batch.map((u) => ({ attributes: u.attributes }))));
-      if (token) body.set("token", token);
-
-      const res = await fetch(`${layerUrl}/applyEdits`, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: body.toString(),
-      });
-
-      let json: {
-        updateResults?: Array<{
-          success?: boolean;
-          objectId?: number;
-          error?: { description?: string; code?: number };
-        }>;
-        error?: { message?: string; details?: string[] };
-      };
-      try {
-        json = await res.json();
-      } catch {
-        throw new Error(`Edit failed on "${layer.title}": invalid response from applyEdits.`);
-      }
-
-      if (json.error) {
-        const msg = json.error.message || json.error.details?.join("; ") || "applyEdits error";
-        throw new Error(`Edit failed on "${layer.title}": ${msg}`);
-      }
-
-      const rows = json.updateResults ?? [];
-      for (const r of rows) {
-        if (r.success) updated++;
-        else errors.push(r.error?.description || `code ${r.error?.code ?? "?"}`);
-      }
-    }
-
-    if (!updated && errors.length) {
-      throw new Error(
-        `Edit failed on "${layer.title}": ${errors[0]}${errors.length > 1 ? ` (+${errors.length - 1} more)` : ""}. OID field used: ${oidField}.`,
-      );
-    }
-    if (!updated) updated = normalized.length;
-    return { updated };
-  }
-
-  /**
-   * Prefer the oid field from schema by type (esriFieldTypeOID / oid), same as
-   * the Pro toolbox. Do not trust layer.objectIdField first — it is often
-   * "OBJECTID" while the hosted feature service field is "objectid".
-   */
-  private resolveObjectIdFieldName(layer: EsriLayer): string {
-    const fields = layer.fields ?? [];
-    const byType = fields.find((f) => {
-      const t = (f.type || "").toLowerCase();
-      return t === "oid" || t === "esrifieldtypeoid" || t.includes("oid");
-    });
-    if (byType) return byType.name;
-    for (const name of ["objectid", "OBJECTID", "ObjectId", "fid", "FID", "oid", "OID"]) {
-      const hit = fields.find((f) => f.name === name);
-      if (hit) return hit.name;
-    }
-    const lower = fields.find(
-      (f) =>
-        f.name.toLowerCase() === "objectid" ||
-        f.name.toLowerCase() === "fid" ||
-        f.name.toLowerCase() === "oid",
-    );
-    if (lower) return lower.name;
-    if (typeof layer.objectIdField === "string" && layer.objectIdField.trim()) {
-      return layer.objectIdField.trim();
-    }
-    return "objectid";
-  }
-
-
-  setExtentOverride(extent: unknown | null): void {
-    if (!extent) {
-      this.extentOverride = null;
-      return;
-    }
-    const ext = extent as { clone?: () => unknown };
-    this.extentOverride = typeof ext.clone === "function" ? ext.clone() : extent;
-  }
-
-  currentExtent(): unknown | null {
-    if (this.extentOverride) {
-      const ext = this.extentOverride as { clone?: () => unknown };
-      return typeof ext.clone === "function" ? ext.clone() : this.extentOverride;
-    }
-    if (!this.view?.extent) return null;
-    const ext = this.view.extent as { clone?: () => unknown };
-    return typeof ext.clone === "function" ? ext.clone() : this.view.extent;
-  }
-
-  async zoomToFilters(filters: LocationFilters, unit?: string | null): Promise<void> {
-    if (!this.view) return;
-    const unitTrim = unit?.trim() || null;
-    // Prefer deepest admin selection; if only Unit is set, zoom on District layer by Unit.
-    const deepest = [...ADMIN_LEVELS].reverse().find((level) => filters[level.id]);
-    if (!deepest && !unitTrim) {
-      await this.resetExtent();
-      return;
-    }
-    const targetLevel = deepest ?? ADMIN_LEVELS.find((l) => l.id === "district") ?? ADMIN_LEVELS[0]!;
-    const layer = this.findLayer(targetLevel.layerTitles.boundary);
-    if (!layer) return;
-
-    const schema = this.schemaOf(layer);
-    const fieldNames = schema.map((f) => f.name);
-    // whereForLevel 3rd arg is available field names (not unit)
-    let where = whereForLevel(targetLevel, filters, fieldNames) || "1=1";
-
-    if (unitTrim) {
-      const hasUnit = schema.some((f) => f.name.toLowerCase() === "unit");
-      if (hasUnit) {
-        const unitField =
-          schema.find((f) => f.name.toLowerCase() === "unit")?.name ?? "unit";
-        const unitClause = `${unitField} = '${unitTrim.replaceAll("'", "''")}'`;
-        where =
-          where && where !== "1=1" ? `(${where}) AND (${unitClause})` : unitClause;
-      } else {
-        try {
-          const names = await this.namesForUnitOnLevel(targetLevel, unitTrim, filters);
-          const nameFieldOnLayer =
-            schema.find((f) => f.name.toLowerCase() === targetLevel.nameField.toLowerCase())
-              ?.name ?? null;
-          if (names.length && nameFieldOnLayer) {
-            const inList = names.map((n) => `'${n.replaceAll("'", "''")}'`).join(",");
-            const nameClause = `${nameFieldOnLayer} IN (${inList})`;
-            where =
-              where && where !== "1=1" ? `(${where}) AND (${nameClause})` : nameClause;
-          }
-        } catch {
-          /* keep admin-only where */
-        }
-      }
-    }
-
-    if (!where) where = "1=1";
-    try {
-      const result = await layer.queryExtent({ where, returnGeometry: true });
-      if (result.count > 0 && result.extent) {
-        await this.view.goTo(result.extent, { duration: 700 });
-      }
-    } catch {
-      /* keep current extent */
-    }
-  }
-
-  async resetExtent(): Promise<void> {
-    if (!this.view || !this.initialViewpoint) return;
-    this.extentOverride = null;
-    await this.view.goTo(this.initialViewpoint, { duration: 700 });
-  }
-
-  async goToScale(scale: number): Promise<void> {
-    if (!this.view) return;
-    await this.view.goTo({ scale }, { duration: 500 });
+    await this.zoomToFilters(filters);
   }
 
   async zoomToLevel(levelId: AdminLevelId): Promise<void> {
@@ -1693,7 +1359,7 @@ export class MapController {
     // Clone renderer so we can rewrite size visual variable safely
     const rendererJson = JSON.parse(JSON.stringify(options.rendererJson)) as EsriRenderer;
 
-    // Index joined rows by admin name (+ Unit / Custom_Unit_Code fallbacks)
+    // Index joined rows by administrative name fields only.
     const byKey = new Map<string, Record<string, unknown>>();
     const addKey = (k: string, row: Record<string, unknown>) => {
       const nk = this.normPlace(k);
@@ -1719,7 +1385,7 @@ export class MapController {
           addKey(String(v ?? ""), row);
         }
       }
-      for (const alt of ["adm1_en", "adm2_en", "adm3_en", "adm4_en", "Unit", "Custom_Unit_Code"]) {
+      for (const alt of ["adm1_en", "adm2_en", "adm3_en", "adm4_en"]) {
         for (const [k, v] of Object.entries(row)) {
           if (k.toLowerCase() === alt.toLowerCase()) {
             addKey(String(v ?? ""), row);
@@ -1772,8 +1438,6 @@ export class MapController {
       "adm2_en",
       "adm3_en",
       "adm4_en",
-      "Unit",
-      "Custom_Unit_Code",
     ]);
 
     const pickAllowedAttrs = (
@@ -1901,7 +1565,7 @@ export class MapController {
         fields.push({ name: vf, type: "double", alias: vf });
       }
     }
-    for (const af of ["adm1_en", "adm2_en", "adm3_en", "adm4_en", "Unit", "Custom_Unit_Code"]) {
+    for (const af of ["adm1_en", "adm2_en", "adm3_en", "adm4_en"]) {
       if (!fields.some((f) => f.name === af)) {
         fields.push({ name: af, type: "string" });
       }
@@ -1939,7 +1603,7 @@ export class MapController {
 
     const renderer = this.modules.jsonUtils.fromJSON(rendererJson);
     // Client pie layer is listMode:hide — LayerList keeps the real * Chart layer only.
-    // Only used when Crime_Data join is required (fields missing on the service layer).
+    // Used when selected attributes are not present on the source layer.
     const client = new FeatureLayer({
       source: graphics,
       objectIdField: oidField,
