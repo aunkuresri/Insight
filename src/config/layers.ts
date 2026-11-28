@@ -9,10 +9,7 @@
  *   - Boundary — filled polygons (bivariate / ternary / choropleth / predominant)
  *   - Chart    — pie charts drawn on the same polygons (size = total or a field)
  *
- * Indicator attributes (Incident, Demography, Socio-Economic, POI) live on the
- * boundary/chart geometry layers themselves (Division → Union attribute tables).
- * No admin indicator table join is required. Optional `tableTitle` is kept only
- * for legacy maps that still host Division.csv / District.csv / etc.
+ * Indicator attributes live on the boundary/chart feature layers themselves.
  *
  * Join rules:
  */
@@ -47,13 +44,6 @@ export type AdminLevel = {
     boundary: string;
     chart: string;
   };
-  /** Hosted table title in the web map (indicator attributes). */
-  tableTitle: string;
-  /**
-   * Fields used to join the geometry layer to the hosted table.
-   * Prefer Unit + admin name; fall back to whichever exist on both sides.
-   */
-  tableJoinFields: string[];
   /**
    * Esri scale visibility (same contract as FeatureLayer.minScale / maxScale):
    * visible when (minScale === 0 || scale <= minScale) && (maxScale === 0 || scale >= maxScale).
@@ -78,8 +68,6 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       boundary: "Division Boundary",
       chart: "Division Chart",
     },
-    tableTitle: "Division.csv",
-    tableJoinFields: ["adm1_en"],
     minScale: 0,
     maxScale: 2_629_532,
     viewScale: 4_200_000,
@@ -97,8 +85,6 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       boundary: "District Boundary",
       chart: "District Chart",
     },
-    tableTitle: "District.csv",
-    tableJoinFields: ["adm2_en"],
     minScale: 2_629_532,
     maxScale: 689_316,
     viewScale: 1_350_000,
@@ -116,8 +102,6 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       boundary: "Upazila Boundary",
       chart: "Upazila Chart",
     },
-    tableTitle: "Upazila.csv",
-    tableJoinFields: ["adm3_en"],
     minScale: 689_319,
     maxScale: 115_648,
     viewScale: 260_000,
@@ -135,8 +119,6 @@ export const ADMIN_LEVELS: AdminLevel[] = [
       boundary: "Union Boundary",
       chart: "Union Chart",
     },
-    tableTitle: "Union.csv",
-    tableJoinFields: ["adm4_en"],
     minScale: 115_648,
     maxScale: 0,
     viewScale: 36_000,
