@@ -37,7 +37,6 @@ function iconForIndicator(fieldId: string) {
 export function MapKpiBar() {
   const kpis = useAppStore((state) => state.kpis);
   const loading = useAppStore((state) => state.analyticsLoading);
-  const appliedGroup = useAppStore((state) => state.kpiSymbologyGroup);
   const appliedFields = useAppStore((state) => state.kpiSymbologyFields);
 
   const cards = useMemo<Card[]>(() => {
@@ -85,9 +84,8 @@ export function MapKpiBar() {
               <p className="map-kpi-card-label">{card.label}</p>
             </div>
             <strong className="map-kpi-card-value tabular-nums">
-              {card.instruction ? "—" : card.value == null ? (loading ? "…" : "—") : formatNumber(card.value)}
+              {card.value == null ? (loading ? "…" : "—") : formatNumber(card.value)}
             </strong>
-
           </article>
         ))}
       </div>
