@@ -203,6 +203,7 @@ export async function queryJoinedAttributes(options: {
     geometry,
     num: num ?? 50_000,
   });
+  let merged = layerFeatures.map((feature) => ({ ...(feature.attributes ?? {}) }));
 
   if (orderByFields?.length) {
     const spec = orderByFields[0]!;
