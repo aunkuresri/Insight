@@ -9,7 +9,7 @@ import {
   type LayerGroupId,
   type LocationFilters,
 } from "@/config/layers";
-import { resolveField, resolveFieldName, type FieldInfo } from "@/lib/gis/fields";
+import { resolveField, resolveFieldName } from "@/lib/gis/fields";
 import { getMapController } from "@/lib/gis/map-controller";
 import {
   queryJoinedAttributes,
