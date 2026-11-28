@@ -305,14 +305,13 @@ export function uniqueKpiDisplayIds(
   ];
   const fallbackIds = [...defaults, ...allIndicatorFields().map((field) => field.id)];
   const used = new Set<string>();
-  let fallbackIndex = 0;
   return candidates.map((candidate) => {
     const normalized = candidate.toLowerCase();
     if (!used.has(normalized)) {
       used.add(normalized);
       return candidate;
     }
-    let replacement = fallbackIds.find((id) => !used.has(id.toLowerCase()) && fallbackIndex++ >= 0);
+    let replacement = fallbackIds.find((id) => !used.has(id.toLowerCase()));
     while (replacement && used.has(replacement.toLowerCase())) {
       replacement = fallbackIds.find((id) => !used.has(id.toLowerCase()));
     }
