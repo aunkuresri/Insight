@@ -456,13 +456,27 @@ export class MapController {
       }),
     );
 
+    // Extent/stationary can toggle several times while ArcGIS settles layers.
+    // Debounce analytics refreshes so each pan/zoom produces one update instead of
+    // repeatedly setting analyticsLoading and making the KPI cards flash.
+    let extentRefreshTimer: ReturnType<typeof setTimeout> | null = null;
     this.handles.push(
       view.watch("stationary", (stationary) => {
         if (!this.view || !stationary) return;
         events.onScale?.(scaleToLevel(this.view.scale), this.view.scale);
-        events.onExtentSettled?.();
+        if (extentRefreshTimer) clearTimeout(extentRefreshTimer);
+        extentRefreshTimer = setTimeout(() => {
+          extentRefreshTimer = null;
+          if (this.view) events.onExtentSettled?.();
+        }, 300);
       }),
     );
+    this.handles.push({
+      remove: () => {
+        if (extentRefreshTimer) clearTimeout(extentRefreshTimer);
+        extentRefreshTimer = null;
+      },
+    });
 
     events.onScale?.(scaleToLevel(view.scale), view.scale);
 
