@@ -50,7 +50,8 @@ type PreviewLayer = {
 };
 
 type PreviewWebMap = {
-  load: () => Promise<unknown>;
+  load?: () => Promise<unknown>;
+  clone?: () => PreviewWebMap;
   destroy?: () => void;
   allLayers: { toArray: () => PreviewLayer[] };
 };
@@ -136,8 +137,8 @@ function syncPreviewRenderers(webmap: PreviewWebMap): void {
 }
 
 /**
- * Independent MapView for the analytics modal.
- * Does not require the main map to be ready — critical after refresh with the window open.
+ * Independent MapView backed by a clone of the live main map.
+ * This preserves applied renderers and joined chart layers without sharing lifecycle state.
  */
 export function AnalyticsMapPreview() {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -242,7 +243,6 @@ export function AnalyticsMapPreview() {
         const config = getAppConfig();
         const [
           configMod,
-          webmapMod,
           viewMod,
           zoomMod,
           homeMod,
@@ -251,7 +251,6 @@ export function AnalyticsMapPreview() {
           layerListMod,
         ] = await Promise.all([
           import("@arcgis/core/config.js"),
-          import("@arcgis/core/WebMap.js"),
           import("@arcgis/core/views/MapView.js"),
           import("@arcgis/core/widgets/Zoom.js"),
           import("@arcgis/core/widgets/Home.js"),
@@ -266,7 +265,6 @@ export function AnalyticsMapPreview() {
         esriConfig.portalUrl = config.portalUrl;
         esriConfig.assetsPath = `https://js.arcgis.com/${config.arcgisVersion}/@arcgis/core/assets`;
 
-        const WebMap = webmapMod.default as unknown as new (p: unknown) => PreviewWebMap;
         const MapView = viewMod.default as unknown as new (p: unknown) => PreviewView;
         const Zoom = zoomMod.default as unknown as new (p: unknown) => { destroy: () => void };
         const Home = homeMod.default as unknown as new (p: unknown) => { destroy: () => void };
@@ -278,15 +276,20 @@ export function AnalyticsMapPreview() {
           destroy: () => void;
         };
 
-        webmap = new WebMap({
-          portalItem: { id: config.webmapId, portal: { url: config.portalUrl } },
-        });
-
-        // Optional: inherit viewpoint from main map if it is already ready.
+        // Clone the current live map rather than loading a fresh portal item.
+        // The clone includes dynamically joined chart layers and the exact applied renderers,
+        // while keeping preview filters and view destruction isolated from the main map.
         const main = getMapController();
-        const viewpoint = main?.view
-          ? (main.view as { viewpoint: { clone: () => unknown } }).viewpoint.clone()
-          : undefined;
+        const mainView = main?.view as {
+          map?: PreviewWebMap;
+          viewpoint?: { clone: () => unknown };
+        } | null | undefined;
+        if (!mainView?.map?.clone) {
+          throw new Error("The main map is not ready to open Indicator Analytics.");
+        }
+        webmap = mainView.map.clone();
+
+        const viewpoint = mainView.viewpoint?.clone();
 
         view = new MapView({
           container: hostRef.current,
@@ -375,10 +378,8 @@ export function AnalyticsMapPreview() {
           if (!programmaticZoom) {
             applyScaleToStore(view.scale);
           }
-          if (!useAppStore.getState().selectionGeometry) {
-            getMapController()?.setExtentOverride(view.extent);
-            void useAppStore.getState().refreshAnalytics();
-          }
+          // Preview navigation must not override the main map's analytics extent.
+          // The main map owns its own extent and analytics refresh lifecycle.
         };
 
         handles.push(
@@ -518,7 +519,6 @@ export function AnalyticsMapPreview() {
           /* ignore */
         }
       }
-      getMapController()?.setExtentOverride(null);
       useAppStore.getState().clearMapSelection();
 
       try {
@@ -539,7 +539,6 @@ export function AnalyticsMapPreview() {
       webmap = null;
 
       restoreMainMap();
-      void useAppStore.getState().refreshAnalytics();
     };
   }, []);
 
