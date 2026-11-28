@@ -15,11 +15,6 @@
  * for legacy maps that still host Division.csv / District.csv / etc.
  *
  * Join rules:
- *   - Crime_Data hosted table → join on Unit only
- *   - All other indicators → administrative name fields:
- *       Division adm1_en, District adm2_en, Upazila adm3_en, Union adm4_en
- *   - Mixed selection: Crime values join on Unit; other indicators on adm* fields
- * Chart pie positions use service centroids from the geometry layers.
  */
 
 export const LAYER_GROUPS = [
@@ -148,21 +143,6 @@ export const ADMIN_LEVELS: AdminLevel[] = [
   },
 ];
 
-/**
- * Crime time-series hosted table (by unit / custom_unit_code / year / month).
- * Web map title is typically "Crime Data" (also matches Crime_Data.csv).
- * Field names on the service are lowercase: unit, custom_unit_code, total_cases, …
- * Join to geometry layers is by custom_unit_code (Crime unit "DMP" ≠ layer unit
- * "Dhaka City Corporation"; both share code 31).
- */
-export const CRIME_TABLE = {
-  title: "Crime Data",
-  /** Alternate titles to try when discovering the table on the web map. */
-  titleAliases: ["Crime_Data.csv", "Crime_Data", "CrimeData", "Crime Data.csv"],
-  /** Crime_Data joins to geometry on Unit only (not adm* fields). */
-  joinFields: ["unit", "Unit"],
-} as const;
-
 /** Calendar month order for filter dropdowns. */
 export const MONTH_ORDER = [
   "January",
@@ -211,10 +191,6 @@ export type LocationFilters = Record<AdminLevelId, string | null>;
 
 export function emptyFilters(): LocationFilters {
   return { division: null, district: null, upazila: null, union: null };
-}
-
-export function emptyCrimeFilters(): CrimeFilters {
-  return { unit: null, year: null, month: null, dateFilter: emptyDateFilter() };
 }
 
 export function deepestFilter(filters: LocationFilters): AdminLevel | null {
