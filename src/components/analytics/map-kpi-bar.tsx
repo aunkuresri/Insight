@@ -1,24 +1,34 @@
 import { useMemo } from "react";
+import { kpiFieldsForGroup } from "@/config/indicators";
 import { formatNumber } from "@/lib/utils";
 import { useAppStore } from "@/store/app-store";
 
-/** Compact overview cards sourced from the currently selected feature-layer indicators. */
+/** Persistent overview cards. Their layout stays mounted while values refresh. */
 export function MapKpiBar() {
   const kpis = useAppStore((state) => state.kpis);
   const loading = useAppStore((state) => state.analyticsLoading);
-  // Keep KPI cards mounted when a field is unavailable at the current
-  // administrative level. Filtering null values made the strip disappear on zoom.
-  const cards = useMemo(() => (kpis ?? []).slice(0, 5), [kpis]);
+  const group = useAppStore((state) => state.analyticsGroup);
 
-  if (!cards.length && !loading) return null;
+  // Always reserve the same five card slots. Use the selected group's field
+  // definitions as labels so an empty/loading result never removes the strip.
+  const cards = useMemo(() => {
+    const definitions = kpiFieldsForGroup(group).slice(0, 5);
+    return Array.from({ length: 5 }, (_, index) => {
+      const definition = definitions[index];
+      const result = definition ? kpis.find((item) => item.id === definition.id) : undefined;
+      return {
+        id: `kpi-slot-${index}`,
+        label: definition?.label ?? result?.label ?? "Indicator",
+        value: result?.value ?? null,
+      };
+    });
+  }, [group, kpis]);
 
   const tones = ["blue", "green", "yellow", "red", "blue"] as const;
   return (
     <div className="map-kpi-bar">
       <div className="map-kpi-scroll">
-        {(cards.length ? cards : Array.from({ length: 5 }, (_, index) => ({
-          id: `loading-${index}`, label: "Indicator", value: null,
-        }))).map((card, index) => (
+        {cards.map((card, index) => (
           <article
             key={card.id}
             className={`map-kpi-card map-kpi-card--${tones[index % tones.length]}`}
