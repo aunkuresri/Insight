@@ -106,6 +106,27 @@ function applyFiltersToPreview(
   }
 }
 
+function syncPreviewRenderers(webmap: PreviewWebMap): void {
+  const ctrl = getMapController();
+  if (!ctrl) return;
+  try {
+    const byTitle = new Map(
+      ctrl.featureLayers().map((layer) => [(layer.title || "").trim().toLowerCase(), layer] as const),
+    );
+    for (const layer of webmap.allLayers.toArray()) {
+      if (layer.type !== "feature") continue;
+      const source = byTitle.get((layer.title || "").trim().toLowerCase());
+      if (!source) continue;
+      if (source.renderer !== undefined) layer.renderer = source.renderer;
+      if (typeof source.visible === "boolean") layer.visible = source.visible;
+      if (typeof source.opacity === "number") layer.opacity = source.opacity;
+      layer.popupEnabled = !/chart/i.test(layer.title || "");
+      if (!/chart/i.test(layer.title || "")) layer.outFields = ["*"];
+      try { layer.refresh?.(); } catch { /* optional */ }
+    }
+  } catch { /* best-effort renderer synchronization */ }
+}
+
 /**
  * Independent MapView for the analytics modal.
  * Does not require the main map to be ready — critical after refresh with the window open.
@@ -283,38 +304,8 @@ export function AnalyticsMapPreview() {
         const store = useAppStore.getState();
         applyFiltersToPreview(webmap, store.filters, store.crimeFilters.unit);
 
-        // Best-effort: copy renderers from main map when available.
-        try {
-          const ctrl = getMapController();
-          if (ctrl?.view) {
-            const mainLayers = ctrl.featureLayers();
-            const byTitle = new Map(
-              mainLayers.map((l) => [(l.title || "").trim().toLowerCase(), l] as const),
-            );
-            for (const layer of webmap.allLayers.toArray()) {
-              if (layer.type !== "feature") continue;
-              const src = byTitle.get((layer.title || "").trim().toLowerCase());
-              if (!src) continue;
-              if (src.renderer !== undefined) layer.renderer = src.renderer;
-              if (typeof src.visible === "boolean") layer.visible = src.visible;
-              if (typeof src.opacity === "number") layer.opacity = src.opacity;
-              if (!/chart/i.test(layer.title || "")) {
-                layer.popupEnabled = true;
-                layer.outFields = ["*"];
-              }
-            }
-          } else {
-            for (const layer of webmap.allLayers.toArray()) {
-              if (layer.type !== "feature") continue;
-              if (!/chart/i.test(layer.title || "")) {
-                layer.popupEnabled = true;
-                layer.outFields = ["*"];
-              }
-            }
-          }
-        } catch {
-          /* best-effort */
-        }
+        // Start with the main map's current renderers, visibility, and opacity.
+        syncPreviewRenderers(webmap);
 
         const home = new Home({ view });
         const zoom = new Zoom({ view, layout: "horizontal" });
@@ -445,6 +436,7 @@ export function AnalyticsMapPreview() {
         onSettled();
 
         let prevFilters = useAppStore.getState().filters;
+        let prevApplied = useAppStore.getState().applied;
         let prevUnit = useAppStore.getState().crimeFilters.unit;
         let prevSel = useAppStore.getState().selectionGeometry;
         unsubStore = useAppStore.subscribe((state) => {
@@ -454,6 +446,10 @@ export function AnalyticsMapPreview() {
             prevUnit = state.crimeFilters.unit;
             applyFiltersToPreview(webmap, state.filters, state.crimeFilters.unit);
             void zoomPreviewToFilters(view, webmap, state.filters, state.crimeFilters.unit);
+          }
+          if (state.applied !== prevApplied) {
+            prevApplied = state.applied;
+            syncPreviewRenderers(webmap);
           }
           if (!state.selectionGeometry && prevSel) {
             clearLocalHighlight();
