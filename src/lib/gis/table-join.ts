@@ -1,16 +1,3 @@
-/**
- * Hosted table access + join helpers.
- *
- * Join rules (explicit):
- *   1) Crime_Data hosted table → join on Unit field ONLY.
- *   2) All other indicators → administrative name fields on the geometry layer:
- *        Division: adm1_en | District: adm2_en | Upazila: adm3_en | Union: adm4_en
- *   3) Mixed Crime + other indicators → Crime values still join on Unit only;
- *      other indicator values come from adm* attributes (no Crime join on adm*).
- *
- * Crime_Data is aggregated by Unit (and year/month / dateFilter when set).
- */
-
 import {
   ADMIN_LEVELS,
   type AdminLevel,
@@ -264,7 +251,6 @@ export async function sumJoinedFields(options: {
     layer: options.layer,
     where: options.where,
     geometry: options.geometry,
-    unitFilter: options.unitFilter,
   });
   const out: Record<string, number> = {};
   for (const name of options.fieldNames) {
