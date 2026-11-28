@@ -288,3 +288,36 @@ export function kpiFieldsForGroup(groupId: string): IndicatorField[] {
   }
   return (getIndicatorGroup(groupId)?.fields ?? []).slice(0, 6);
 }
+
+
+/** Resolve the five persistent KPI slots without showing any indicator twice. */
+export function uniqueKpiDisplayIds(
+  boundaryFields: string[],
+  chartFields: string[],
+): string[] {
+  const defaults = ["crime", "judgmental", "resilience", "total_death", "total_injured"];
+  const candidates = [
+    boundaryFields[0] ?? defaults[0],
+    boundaryFields[1] ?? defaults[1],
+    chartFields[0] ?? defaults[2],
+    chartFields[1] ?? defaults[3],
+    chartFields[2] ?? defaults[4],
+  ];
+  const fallbackIds = [...defaults, ...allIndicatorFields().map((field) => field.id)];
+  const used = new Set<string>();
+  let fallbackIndex = 0;
+  return candidates.map((candidate) => {
+    const normalized = candidate.toLowerCase();
+    if (!used.has(normalized)) {
+      used.add(normalized);
+      return candidate;
+    }
+    let replacement = fallbackIds.find((id) => !used.has(id.toLowerCase()) && fallbackIndex++ >= 0);
+    while (replacement && used.has(replacement.toLowerCase())) {
+      replacement = fallbackIds.find((id) => !used.has(id.toLowerCase()));
+    }
+    const resolved = replacement ?? candidate;
+    used.add(resolved.toLowerCase());
+    return resolved;
+  });
+}
