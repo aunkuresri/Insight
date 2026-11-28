@@ -224,7 +224,10 @@ export function AnalyticsMapPreview() {
         whereForLevel(targetLevel, filters, hasUnit ? unit : null) || "1=1";
 
       try {
-        const result = await layer.queryExtent({ where, returnGeometry: true });
+        // The layer already has the same filter in definitionExpression. Query against that
+        // effective layer filter instead of repeating the SQL expression, which can fail
+        // when the hosted layer has a slightly different field schema.
+        const result = await layer.queryExtent({ where: "1=1", returnGeometry: true });
         if (result.count > 0 && result.extent) {
           programmaticZoom = true;
           await previewView.goTo(result.extent, { duration: 700 });
@@ -239,6 +242,7 @@ export function AnalyticsMapPreview() {
         const config = getAppConfig();
         const [
           configMod,
+          webmapMod,
           viewMod,
           zoomMod,
           homeMod,
@@ -247,6 +251,7 @@ export function AnalyticsMapPreview() {
           layerListMod,
         ] = await Promise.all([
           import("@arcgis/core/config.js"),
+          import("@arcgis/core/WebMap.js"),
           import("@arcgis/core/views/MapView.js"),
           import("@arcgis/core/widgets/Zoom.js"),
           import("@arcgis/core/widgets/Home.js"),
@@ -261,6 +266,7 @@ export function AnalyticsMapPreview() {
         esriConfig.portalUrl = config.portalUrl;
         esriConfig.assetsPath = `https://js.arcgis.com/${config.arcgisVersion}/@arcgis/core/assets`;
 
+        const WebMap = webmapMod.default as unknown as new (p: unknown) => PreviewWebMap;
         const MapView = viewMod.default as unknown as new (p: unknown) => PreviewView;
         const Zoom = zoomMod.default as unknown as new (p: unknown) => { destroy: () => void };
         const Home = homeMod.default as unknown as new (p: unknown) => { destroy: () => void };
@@ -272,19 +278,15 @@ export function AnalyticsMapPreview() {
           destroy: () => void;
         };
 
-        // Reuse the exact live map from the main view. This keeps renderers,
-        // joined chart layers, visibility, definition expressions, and filter changes
-        // identical instead of maintaining a second WebMap loaded from the portal.
+        webmap = new WebMap({
+          portalItem: { id: config.webmapId, portal: { url: config.portalUrl } },
+        });
+
+        // Optional: inherit viewpoint from main map if it is already ready.
         const main = getMapController();
-        const mainView = main?.view as
-          | { map?: PreviewWebMap; viewpoint: { clone: () => unknown } }
-          | null
-          | undefined;
-        if (!mainView?.map) {
-          throw new Error("The main web map is not ready yet. Reopen Indicator Analytics once the map has loaded.");
-        }
-        webmap = mainView.map;
-        const viewpoint = mainView.viewpoint.clone();
+        const viewpoint = main?.view
+          ? (main.view as { viewpoint: { clone: () => unknown } }).viewpoint.clone()
+          : undefined;
 
         view = new MapView({
           container: hostRef.current,
@@ -309,10 +311,12 @@ export function AnalyticsMapPreview() {
           return;
         }
 
-        // The preview uses the main map object, so its current renderers and
-        // filters are already shared; apply the store's current filters on open.
+        // Apply current store filters (admin + Unit) — same as main map.
         const store = useAppStore.getState();
         applyFiltersToPreview(webmap, store.filters, store.crimeFilters.unit);
+
+        // Start with the main map's current renderers, visibility, and opacity.
+        syncPreviewRenderers(webmap);
 
         const home = new Home({ view });
         const zoom = new Zoom({ view, layout: "horizontal" });
@@ -527,8 +531,11 @@ export function AnalyticsMapPreview() {
       }
       view = null;
 
-      // The WebMap belongs to the main map controller and must not be
-      // destroyed when the analytics preview closes.
+      try {
+        webmap?.destroy?.();
+      } catch {
+        /* ignore */
+      }
       webmap = null;
 
       restoreMainMap();
