@@ -1,11 +1,5 @@
 /**
- * Indicator catalog.
- *
- * Indicator IDs resolve against the hosted feature-layer attributes.
- *
- * To retarget this app (health, education, …) replace this file and keep the
- * rest of the workbench. Fields that are missing from a given table are hidden
- * at runtime.
+ * Indicator catalog for attributes published directly on the hosted feature layers.
  */
 
 export type IndicatorField = {
