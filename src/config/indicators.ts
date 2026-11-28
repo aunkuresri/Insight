@@ -296,27 +296,21 @@ export function uniqueKpiDisplayIds(
   chartFields: string[],
 ): string[] {
   const defaults = ["crime", "judgmental", "resilience", "total_death", "total_injured"];
-  const candidates = [
-    boundaryFields[0] ?? defaults[0],
-    boundaryFields[1] ?? defaults[1],
-    chartFields[0] ?? defaults[2],
-    chartFields[1] ?? defaults[3],
-    chartFields[2] ?? defaults[4],
-  ];
-  const fallbackIds = [...defaults, ...allIndicatorFields().map((field) => field.id)];
+  const requested = [
+    ...boundaryFields.slice(0, 2),
+    ...chartFields.slice(0, 3),
+  ].filter((id) => Boolean(id && id.trim()));
   const used = new Set<string>();
-  return candidates.map((candidate) => {
-    const normalized = candidate.toLowerCase();
-    if (!used.has(normalized)) {
-      used.add(normalized);
-      return candidate;
-    }
-    let replacement = fallbackIds.find((id) => !used.has(id.toLowerCase()));
-    while (replacement && used.has(replacement.toLowerCase())) {
-      replacement = fallbackIds.find((id) => !used.has(id.toLowerCase()));
-    }
-    const resolved = replacement ?? candidate;
-    used.add(resolved.toLowerCase());
-    return resolved;
-  });
+  const result: string[] = [];
+
+  // Applied fields always take priority; defaults fill only the remaining slots.
+  for (const id of [...requested, ...defaults, ...allIndicatorFields().map((field) => field.id)]) {
+    const key = id.toLowerCase();
+    if (used.has(key)) continue;
+    used.add(key);
+    result.push(id);
+    if (result.length === 5) break;
+  }
+
+  return result;
 }
