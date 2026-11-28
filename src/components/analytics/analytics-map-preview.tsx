@@ -237,6 +237,7 @@ export function AnalyticsMapPreview() {
         const config = getAppConfig();
         const [
           configMod,
+          webmapMod,
           viewMod,
           zoomMod,
           homeMod,
@@ -245,6 +246,7 @@ export function AnalyticsMapPreview() {
           layerListMod,
         ] = await Promise.all([
           import("@arcgis/core/config.js"),
+          import("@arcgis/core/WebMap.js"),
           import("@arcgis/core/views/MapView.js"),
           import("@arcgis/core/widgets/Zoom.js"),
           import("@arcgis/core/widgets/Home.js"),
@@ -259,6 +261,7 @@ export function AnalyticsMapPreview() {
         esriConfig.portalUrl = config.portalUrl;
         esriConfig.assetsPath = `https://js.arcgis.com/${config.arcgisVersion}/@arcgis/core/assets`;
 
+        const WebMap = webmapMod.default as unknown as new (p: unknown) => PreviewWebMap;
         const MapView = viewMod.default as unknown as new (p: unknown) => PreviewView;
         const Zoom = zoomMod.default as unknown as new (p: unknown) => { destroy: () => void };
         const Home = homeMod.default as unknown as new (p: unknown) => { destroy: () => void };
@@ -270,29 +273,16 @@ export function AnalyticsMapPreview() {
           destroy: () => void;
         };
 
-        // Clone the current live map rather than loading a fresh portal item.
-        // The clone includes dynamically joined chart layers and the exact applied renderers,
-        // while keeping preview filters and view destruction isolated from the main map.
+        // Use a separately loaded portal WebMap for reliable MapView initialization.
+        // Keep the preview independent so it cannot destroy or move the main map.
         const main = getMapController();
         const mainView = main?.view as {
-          map?: PreviewWebMap;
           viewpoint?: { clone: () => unknown };
         } | null | undefined;
-        if (!mainView?.map?.clone) {
-          throw new Error("The main map is not ready to open Indicator Analytics.");
-        }
-        webmap = mainView.map.clone();
-        // A cloned ArcGIS WebMap can be in the not-loaded state even when its source
-        // map is already live. Load it explicitly before attaching it to a MapView.
-        // Otherwise MapView.when() may reject and leave the analytics panel blank.
-        await webmap.load?.();
-        if (cancelled || !hostRef.current) {
-          webmap.destroy?.();
-          webmap = null;
-          return;
-        }
-
-        const viewpoint = mainView.viewpoint?.clone();
+        webmap = new WebMap({
+          portalItem: { id: config.webmapId, portal: { url: config.portalUrl } },
+        });
+        const viewpoint = mainView?.viewpoint?.clone();
 
         view = new MapView({
           container: hostRef.current,
