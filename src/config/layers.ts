@@ -22,8 +22,6 @@
  * Chart pie positions use service centroids from the geometry layers.
  */
 
-import { emptyDateFilter, type DateFilterState } from "@/lib/gis/date-filter";
-
 export const LAYER_GROUPS = [
   {
     id: "boundary" as const,
@@ -210,17 +208,6 @@ export function scaleToLevel(scale: number): AdminLevelId {
 export const FILTER_KEYS: AdminLevelId[] = ["division", "district", "upazila", "union"];
 
 export type LocationFilters = Record<AdminLevelId, string | null>;
-
-/** Crime_Data temporal / unit filters (independent of admin geography). */
-export type CrimeFilters = {
-  unit: string | null;
-  /** Legacy exact year — still used when dateFilter.mode === "exact" */
-  year: string | null;
-  /** Legacy exact month */
-  month: string | null;
-  /** Unified Date filter (ArcGIS Dashboard–style presets + range) */
-  dateFilter: DateFilterState;
-};
 
 export function emptyFilters(): LocationFilters {
   return { division: null, district: null, upazila: null, union: null };
