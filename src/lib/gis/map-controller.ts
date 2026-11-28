@@ -460,14 +460,28 @@ export class MapController {
     // Debounce analytics refreshes so each pan/zoom produces one update instead of
     // repeatedly setting analyticsLoading and making the KPI cards flash.
     let extentRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastExtentRefreshKey = "";
     this.handles.push(
       view.watch("stationary", (stationary) => {
         if (!this.view || !stationary) return;
-        events.onScale?.(scaleToLevel(this.view.scale), this.view.scale);
+        // Scale has its own watcher; don't emit it again from stationary changes.
         if (extentRefreshTimer) clearTimeout(extentRefreshTimer);
         extentRefreshTimer = setTimeout(() => {
           extentRefreshTimer = null;
-          if (this.view) events.onExtentSettled?.();
+          if (!this.view) return;
+          const extent = this.view.extent as {
+            xmin?: number; ymin?: number; xmax?: number; ymax?: number;
+          } | null;
+          const key = extent
+            ? [extent.xmin, extent.ymin, extent.xmax, extent.ymax]
+                .map((v) => Number.isFinite(v) ? Number(v).toFixed(4) : "")
+                .join(":")
+            : "";
+          // ArcGIS may toggle stationary repeatedly while layers draw. Only refresh
+          // analytics when the settled map extent actually changed.
+          if (!key || key === lastExtentRefreshKey) return;
+          lastExtentRefreshKey = key;
+          events.onExtentSettled?.();
         }, 300);
       }),
     );
