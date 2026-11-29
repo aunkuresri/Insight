@@ -66,7 +66,6 @@ type PreviewWebMap = {
 function applyFiltersToPreview(
   webmap: PreviewWebMap,
   filters: LocationFilters,
-  unit?: string | null,
 ): void {
   const levelOrder = ADMIN_LEVELS.map((l) => l.id);
   const deepestIdx = [...levelOrder]
@@ -308,7 +307,7 @@ export function AnalyticsMapPreview() {
 
         // Apply current store filters (admin + Unit) — same as main map.
         const store = useAppStore.getState();
-        applyFiltersToPreview(webmap, store.filters, store.crimeFilters.unit);
+        applyFiltersToPreview(webmap, store.filters);
 
         // Start with the main map's current renderers, visibility, and opacity.
         syncPreviewRenderers(webmap);
@@ -449,7 +448,7 @@ export function AnalyticsMapPreview() {
           if (state.filters !== prevFilters || state.crimeFilters.unit !== prevUnit) {
             prevFilters = state.filters;
             prevUnit = state.crimeFilters.unit;
-            applyFiltersToPreview(webmap, state.filters, state.crimeFilters.unit);
+            applyFiltersToPreview(webmap, state.filters);
             void zoomPreviewToFilters(view, webmap, state.filters, state.crimeFilters.unit);
           }
           if (
