@@ -480,18 +480,23 @@ export function AnalyticsMapPreview() {
         // Mirror the main map's completed filter application immediately.
         const offFilters = getMapController()?.onFiltersApplied(() => {
           if (cancelled || !webmap || !view) return;
+          // Apply the preview filter synchronously first. Do not block it on
+          // renderer/chart cloning: that operation can query hosted layers and
+          // may take much longer than the filter update itself.
+          const current = useAppStore.getState();
+          applyFiltersToPreview(webmap, current.filters);
+          void zoomPreviewToFilters(view, webmap, current.filters, current.crimeFilters.unit);
+
           void (async () => {
             try {
               const ctrl = getMapController();
               if (ctrl) await ctrl.cloneSymbologyTo(webmap as never);
-              if (!cancelled) {
-                const current = useAppStore.getState();
-                // Renderer sync also copies main-map filter expressions. Reapply
-                // preview-owned filters afterwards so the analytics preview keeps
-                // the latest filter state independently.
-                applyFiltersToPreview(webmap!, current.filters);
-                await zoomPreviewToFilters(view!, webmap!, current.filters, current.crimeFilters.unit);
-              }
+              if (cancelled || !webmap || !view) return;
+              // Re-read state after async cloning: the user may have changed the
+              // filter again while the renderer synchronization was running.
+              const latest = useAppStore.getState();
+              applyFiltersToPreview(webmap, latest.filters);
+              await zoomPreviewToFilters(view, webmap, latest.filters, latest.crimeFilters.unit);
             } catch (error) {
               console.warn("[AnalyticsMapPreview] live filter sync failed", error);
             }
