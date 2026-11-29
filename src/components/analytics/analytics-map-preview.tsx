@@ -79,23 +79,27 @@ function applyFiltersToPreview(
 
     for (const group of ["boundary", "chart"] as const) {
       const title = level.layerTitles[group].trim().toLowerCase();
-      const layer = webmap.allLayers
+      // Filter both the hosted chart layer and its client-side joined "(data)" layer.
+      const matchingLayers = webmap.allLayers
         .toArray()
-        .find((l) => (l.title || "").trim().toLowerCase() === title);
-      if (!layer) continue;
+        .filter((l) => {
+          const layerTitle = (l.title || "").trim().toLowerCase();
+          return layerTitle === title || layerTitle === `${title} (data)`;
+        });
+      for (const layer of matchingLayers) {
+        const expression = hideCoarser
+          ? "1=0"
+          : (whereForLevel(level, filters, layer.fields?.map((field) => field.name)) || "1=1");
 
-      let expression: string;
-      if (hideCoarser) {
-        expression = "1=0";
-      } else {
-        expression = whereForLevel(level, filters, layer.fields?.map((field) => field.name)) || "1=1";
-      }
-
-      layer.definitionExpression = expression;
-      try {
-        layer.refresh?.();
-      } catch {
-        /* optional */
+        layer.definitionExpression = expression;
+        if (/chart/i.test(layer.title || "") && /\\s\\(data\\)$/i.test(layer.title || "")) {
+          layer.visible = !hideCoarser;
+        }
+        try {
+          layer.refresh?.();
+        } catch {
+          /* optional */
+        }
       }
     }
   }
@@ -482,6 +486,10 @@ export function AnalyticsMapPreview() {
               if (ctrl) await ctrl.cloneSymbologyTo(webmap as never);
               if (!cancelled) {
                 const current = useAppStore.getState();
+                // Renderer sync also copies main-map filter expressions. Reapply
+                // preview-owned filters afterwards so the analytics preview keeps
+                // the latest filter state independently.
+                applyFiltersToPreview(webmap!, current.filters);
                 await zoomPreviewToFilters(view!, webmap!, current.filters, current.crimeFilters.unit);
               }
             } catch (error) {
