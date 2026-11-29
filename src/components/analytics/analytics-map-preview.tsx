@@ -92,7 +92,7 @@ function applyFiltersToPreview(
           : (whereForLevel(level, filters, layer.fields?.map((field) => field.name)) || "1=1");
 
         layer.definitionExpression = expression;
-        if (/chart/i.test(layer.title || "") && /\\s\\(data\\)$/i.test(layer.title || "")) {
+        if (/chart/i.test(layer.title || "") && (layer.title || "").trim().toLowerCase().endsWith(" (data)")) {
           layer.visible = !hideCoarser;
         }
         try {
