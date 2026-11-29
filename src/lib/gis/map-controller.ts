@@ -643,24 +643,52 @@ export class MapController {
       const FeatureLayer = featureLayerMod.default as unknown as new (props: unknown) => EsriLayer;
       for (const entry of this.joinedChartLayers.values()) {
         const title = entry.layer.title;
-        if (byTitle.has(norm(title))) continue;
+        const existing = byTitle.get(norm(title));
+        const source = entry.layer as EsriLayer & {
+          geometryType?: string;
+          spatialReference?: unknown;
+          renderer?: { clone?: () => unknown };
+          fields?: Array<{ name: string; type: string; alias?: string }>;
+          source?: { toArray?: () => Array<{ clone?: () => unknown }> };
+        };
+        // Keep an existing preview layer, but refresh its renderer/visibility below.
+        // New clones must start with the full client-side feature collection, not
+        // queryFeatures() results constrained by the main map's current filter.
+        if (existing) continue;
         try {
-          const result = await entry.layer.queryFeatures({
-            where: entry.layer.definitionExpression || "1=1",
-            outFields: ["*"],
-            returnGeometry: true,
-          });
-          const graphics = (result.features || []).map((feature) => {
+          let rawGraphics: Array<{ clone?: () => unknown }> = [];
+          try {
+            rawGraphics = source.source?.toArray?.() ?? [];
+          } catch {
+            rawGraphics = [];
+          }
+          if (!rawGraphics.length) {
+            // Fallback for SDK versions that do not expose the client-side source
+            // collection: temporarily remove the definition expression while the
+            // source layer is hidden, then restore its exact state.
+            const previousExpression = entry.layer.definitionExpression;
+            const previousVisible = entry.layer.visible;
+            let resultFeatures: EsriFeature[] = [];
+            try {
+              entry.layer.visible = false;
+              entry.layer.definitionExpression = "1=1";
+              const result = await entry.layer.queryFeatures({
+                where: "1=1",
+                outFields: ["*"],
+                returnGeometry: true,
+              });
+              resultFeatures = result.features || [];
+            } finally {
+              entry.layer.definitionExpression = previousExpression;
+              entry.layer.visible = previousVisible;
+            }
+            rawGraphics = resultFeatures;
+          }
+          const graphics = rawGraphics.map((feature) => {
             const candidate = feature as unknown as { clone?: () => unknown };
             return typeof candidate.clone === "function" ? candidate.clone() : feature;
           });
           if (!graphics.length) continue;
-          const source = entry.layer as EsriLayer & {
-            geometryType?: string;
-            spatialReference?: unknown;
-            renderer?: { clone?: () => unknown };
-            fields?: Array<{ name: string; type: string; alias?: string }>;
-          };
           const clone = new FeatureLayer({
             source: graphics,
             objectIdField: source.objectIdField,
@@ -702,7 +730,22 @@ export class MapController {
       }
       destination.visible = source.visible;
       destination.opacity = source.opacity;
-      destination.definitionExpression = source.definitionExpression;
+      // The analytics preview owns its own filters. Do not overwrite its
+      // definitionExpression with the main map's expression during renderer sync.
+      try { (destination as EsriLayer & { refresh?: () => void }).refresh?.(); } catch { /* optional */ }
+    }
+
+    // Existing joined chart layers are not part of featureLayers() on the main
+    // map because their titles end in "(data)". Keep their styling in sync too.
+    for (const entry of this.joinedChartLayers.values()) {
+      const destination = byTitle.get(norm(entry.layer.title));
+      if (!destination) continue;
+      const renderer = entry.layer.renderer as { clone?: () => unknown } | undefined;
+      if (renderer != null) {
+        destination.renderer = typeof renderer.clone === "function" ? renderer.clone() : renderer;
+      }
+      destination.visible = entry.layer.visible;
+      destination.opacity = entry.layer.opacity;
       try { (destination as EsriLayer & { refresh?: () => void }).refresh?.(); } catch { /* optional */ }
     }
   }
