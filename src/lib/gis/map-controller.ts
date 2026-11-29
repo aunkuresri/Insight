@@ -201,6 +201,7 @@ export class MapController {
   private modules: EsriModules | null = null;
   private originalRenderers = new Map<string, unknown>();
   private originalPopupTemplates = new Map<string, unknown>();
+  private filtersAppliedListeners = new Set<() => void>();
 
   private chartCalloutLayer: {
     removeAll: () => void;
@@ -619,6 +620,93 @@ export class MapController {
     return toFieldInfoFromEsri(layer.fields ?? []);
   }
 
+  /** Subscribe to completed main-map filter applications. */
+  onFiltersApplied(cb: () => void): () => void {
+    this.filtersAppliedListeners.add(cb);
+    return () => this.filtersAppliedListeners.delete(cb);
+  }
+
+  /** Copy the main map's live renderers, filters and joined chart layers to an independent map. */
+  async cloneSymbologyTo(target: {
+    allLayers: { toArray: () => EsriLayer[] };
+    layers: { add?: (layer: unknown) => void };
+  }): Promise<void> {
+    const norm = (title?: string) => (title || "").trim().toLowerCase();
+    const byTitle = new Map<string, EsriLayer>();
+    for (const layer of target.allLayers.toArray()) {
+      if (layer.type === "feature") byTitle.set(norm(layer.title), layer);
+    }
+
+    // Joined pie-chart layers are client-side layers created only on the main map.
+    if (this.joinedChartLayers.size) {
+      const featureLayerMod = await import("@arcgis/core/layers/FeatureLayer.js");
+      const FeatureLayer = featureLayerMod.default as unknown as new (props: unknown) => EsriLayer;
+      for (const entry of this.joinedChartLayers.values()) {
+        const title = entry.layer.title;
+        if (byTitle.has(norm(title))) continue;
+        try {
+          const result = await entry.layer.queryFeatures({
+            where: entry.layer.definitionExpression || "1=1",
+            outFields: ["*"],
+            returnGeometry: true,
+          });
+          const graphics = (result.features || []).map((feature) => {
+            const candidate = feature as unknown as { clone?: () => unknown };
+            return typeof candidate.clone === "function" ? candidate.clone() : feature;
+          });
+          if (!graphics.length) continue;
+          const source = entry.layer as EsriLayer & {
+            geometryType?: string;
+            spatialReference?: unknown;
+            renderer?: { clone?: () => unknown };
+            fields?: Array<{ name: string; type: string; alias?: string }>;
+          };
+          const clone = new FeatureLayer({
+            source: graphics,
+            objectIdField: source.objectIdField,
+            fields: (source.fields || []).map((field) => ({
+              name: field.name, type: field.type, alias: field.alias,
+            })),
+            geometryType: source.geometryType || "point",
+            spatialReference: source.spatialReference,
+            renderer: typeof source.renderer?.clone === "function"
+              ? source.renderer.clone() : source.renderer,
+            title,
+            listMode: "hide",
+            visible: source.visible,
+            opacity: source.opacity,
+            minScale: source.minScale,
+            maxScale: source.maxScale,
+            popupEnabled: false,
+          });
+          const originalTitle = this.findLayerById(entry.originalId)?.title;
+          const destinationOriginal = originalTitle ? byTitle.get(norm(originalTitle)) : undefined;
+          const parent = (destinationOriginal as EsriLayer & {
+            parent?: { type?: string; layers?: { add?: (layer: unknown) => void } };
+          } | undefined)?.parent;
+          if (parent?.type === "group" && parent.layers?.add) parent.layers.add(clone);
+          else target.layers.add?.(clone);
+          byTitle.set(norm(title), clone);
+        } catch (error) {
+          console.warn("[MapController] Could not copy joined chart layer", title, error);
+        }
+      }
+    }
+
+    for (const source of this.featureLayers()) {
+      const destination = byTitle.get(norm(source.title));
+      if (!destination) continue;
+      const renderer = source.renderer as { clone?: () => unknown } | undefined;
+      if (renderer != null) {
+        destination.renderer = typeof renderer.clone === "function" ? renderer.clone() : renderer;
+      }
+      destination.visible = source.visible;
+      destination.opacity = source.opacity;
+      destination.definitionExpression = source.definitionExpression;
+      try { (destination as EsriLayer & { refresh?: () => void }).refresh?.(); } catch { /* optional */ }
+    }
+  }
+
   async applyFilters(filters: LocationFilters): Promise<void> {
     const levelOrder = ADMIN_LEVELS.map((level) => level.id);
     const deepestIdx = [...levelOrder].map((id, index) => filters[id] ? index : -1)
@@ -644,6 +732,9 @@ export class MapController {
       }
     }
     await this.zoomToFilters(filters);
+    for (const cb of this.filtersAppliedListeners) {
+      try { cb(); } catch { /* listener errors must not break filtering */ }
+    }
   }
 
   /**
