@@ -88,11 +88,7 @@ function applyFiltersToPreview(
       if (hideCoarser) {
         expression = "1=0";
       } else {
-        const hasUnit =
-          Array.isArray(layer.fields) &&
-          layer.fields.some((f) => (f.name || "").toLowerCase() === "unit");
-        expression = whereForLevel(level, filters, hasUnit ? unitTrim : null) || "1=1";
-        if (!expression) expression = "1=1";
+        expression = whereForLevel(level, filters, layer.fields?.map((field) => field.name)) || "1=1";
       }
 
       layer.definitionExpression = expression;
@@ -476,6 +472,24 @@ export function AnalyticsMapPreview() {
           }
           prevSel = state.selectionGeometry;
         });
+
+        // Mirror the main map's completed filter application immediately.
+        const offFilters = getMapController()?.onFiltersApplied(() => {
+          if (cancelled || !webmap || !view) return;
+          void (async () => {
+            try {
+              const ctrl = getMapController();
+              if (ctrl) await ctrl.cloneSymbologyTo(webmap as never);
+              if (!cancelled) {
+                const current = useAppStore.getState();
+                await zoomPreviewToFilters(view!, webmap!, current.filters, current.crimeFilters.unit);
+              }
+            } catch (error) {
+              console.warn("[AnalyticsMapPreview] live filter sync failed", error);
+            }
+          })();
+        });
+        if (offFilters) handles.push({ remove: offFilters });
 
         if (typeof ResizeObserver !== "undefined" && hostRef.current) {
           const ro = new ResizeObserver(() => {
