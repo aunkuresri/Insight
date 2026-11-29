@@ -68,7 +68,6 @@ function applyFiltersToPreview(
   filters: LocationFilters,
   unit?: string | null,
 ): void {
-  const unitTrim = unit?.trim() || null;
   const levelOrder = ADMIN_LEVELS.map((l) => l.id);
   const deepestIdx = [...levelOrder]
     .map((id, i) => (filters[id] ? i : -1))
