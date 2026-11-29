@@ -32,7 +32,7 @@ type PreviewView = {
     remove: (w: unknown) => void;
   };
   viewpoint: { clone: () => unknown };
-  whenLayerView?: (layer: unknown) => Promise<{ highlight: (g: unknown) => { remove: () => void } }>;
+  whenLayerView?: (layer: unknown) => Promise<{ highlight: (g: unknown) => { remove: () => void }; filter?: unknown }>;
 };
 
 type PreviewLayer = {
@@ -103,6 +103,28 @@ function applyFiltersToPreview(
       }
     }
   }
+}
+
+/** Apply the same where clauses to the live LayerViews as well as the
+ * FeatureLayers. This forces an already-open preview to update its rendered
+ * feature cache immediately instead of waiting for the preview to be recreated. */
+async function applyPreviewLayerViewFilters(
+  view: PreviewView,
+  webmap: PreviewWebMap,
+): Promise<void> {
+  if (!view.whenLayerView) return;
+  const layers = webmap.allLayers.toArray().filter((layer) => layer.type === "feature");
+  await Promise.all(layers.map(async (layer) => {
+    try {
+      const layerView = await view.whenLayerView?.(layer);
+      if (!layerView) return;
+      const where = layer.definitionExpression || "1=1";
+      layerView.filter = where === "1=1" ? null : { where };
+    } catch {
+      /* LayerView filtering is an immediate-render optimization; the layer's
+         definitionExpression remains the authoritative server-side filter. */
+    }
+  }));
 }
 
 function syncPreviewRenderers(webmap: PreviewWebMap): void {
@@ -433,6 +455,7 @@ export function AnalyticsMapPreview() {
           }),
         );
 
+        await applyPreviewLayerViewFilters(view, webmap);
         await zoomPreviewToFilters(view, webmap, store.filters, store.crimeFilters.unit);
 
         applyScaleToStore(view.scale);
@@ -449,6 +472,7 @@ export function AnalyticsMapPreview() {
             prevFilters = state.filters;
             prevUnit = state.crimeFilters.unit;
             applyFiltersToPreview(webmap, state.filters);
+            void applyPreviewLayerViewFilters(view, webmap);
             void zoomPreviewToFilters(view, webmap, state.filters, state.crimeFilters.unit);
           }
           if (
@@ -485,6 +509,7 @@ export function AnalyticsMapPreview() {
           // may take much longer than the filter update itself.
           const current = useAppStore.getState();
           applyFiltersToPreview(webmap, current.filters);
+          void applyPreviewLayerViewFilters(view, webmap);
           void zoomPreviewToFilters(view, webmap, current.filters, current.crimeFilters.unit);
 
           void (async () => {
@@ -496,6 +521,7 @@ export function AnalyticsMapPreview() {
               // filter again while the renderer synchronization was running.
               const latest = useAppStore.getState();
               applyFiltersToPreview(webmap, latest.filters);
+              await applyPreviewLayerViewFilters(view, webmap);
               await zoomPreviewToFilters(view, webmap, latest.filters, latest.crimeFilters.unit);
             } catch (error) {
               console.warn("[AnalyticsMapPreview] live filter sync failed", error);
