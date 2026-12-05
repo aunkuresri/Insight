@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   INDICATOR_GROUPS,
@@ -115,6 +115,7 @@ export function DataUpdateWindow() {
   const [fieldIds, setFieldIds] = useState<string[]>([]);
   const [mode, setMode] = useState<UpdateMode>("append");
   const [fileName, setFileName] = useState("");
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
   const [table, setTable] = useState<CsvTable | null>(null);
   const [busy, setBusy] = useState(false);
   const [fileInfo, setFileInfo] = useState<string | null>(null);
@@ -521,17 +522,29 @@ export function DataUpdateWindow() {
                 <div className="section-head">
                   <h2>CSV attachment</h2>
                 </div>
-                <label className="data-update-file">
-                  <calcite-button appearance="outline" kind="neutral" scale="s" icon-start="attachment">
+                <div className="data-update-file">
+                  <calcite-button
+                    appearance="outline"
+                    kind="neutral"
+                    scale="s"
+                    icon-start="attachment"
+                    disabled={busy}
+                    onClick={() => csvInputRef.current?.click()}
+                  >
                     Choose CSV file...
                   </calcite-button>
                   <input
+                    ref={csvInputRef}
                     type="file"
                     accept=".csv,.txt,text/csv"
                     disabled={busy}
-                    onChange={(e) => void onFile(e.target.files?.[0] ?? null)}
+                    onChange={(e) => {
+                      const file = e.currentTarget.files?.[0] ?? null;
+                      void onFile(file);
+                      e.currentTarget.value = "";
+                    }}
                   />
-                </label>
+                </div>
                 {fileName ? <p className="section-hint">{fileName}</p> : null}
                 {fileInfo ? <p className="section-hint">{fileInfo}</p> : null}
               </section>
