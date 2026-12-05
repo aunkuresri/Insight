@@ -179,7 +179,7 @@ async function createMissingCsvIndicatorFields(options: {
       boundaryOnly: true,
     });
     if (rawResult.failed.length) {
-      throw new Error(`Could not create new CSV field "${candidate.label}" on all hosted layers. ${rawResult.message}`);
+      throw new Error(`Could not create new CSV field "${candidate.label}" on Boundary layers. ${rawResult.message}`);
     }
 
     const scaleId = `${candidate.id}_S100`;
@@ -187,9 +187,10 @@ async function createMissingCsvIndicatorFields(options: {
       name: scaleId,
       alias: `${candidate.label} S100`,
       type: "Double",
+      boundaryOnly: true,
     });
     if (scaleResult.failed.length) {
-      throw new Error(`Created "${candidate.id}", but could not create its ${scaleId} scale field on all hosted layers. ${scaleResult.message}`);
+      throw new Error(`Created "${candidate.id}", but could not create its ${scaleId} scale field on Boundary layers. ${scaleResult.message}`);
     }
     created.push({ id: candidate.id, label: candidate.label });
   }
