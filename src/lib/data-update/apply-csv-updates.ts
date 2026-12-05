@@ -168,7 +168,7 @@ async function buildUpdatesForLayer(options: {
   csvByKey: Map<string, Record<string, string>>;
   mode: UpdateMode;
   map: NonNullable<ReturnType<typeof getMapController>>;
-}): Promise<{ updates: Array<{ attributes: Record<string, unknown> }>; matched: number; skipped: number }> {
+}): Promise<{ updates: Array<{ attributes: Record<string, unknown> }>; matched: number; skipped: number; matchedKeys: string[] }> {
   const { layer, nameField, oidField, fieldMap, csvByKey, mode, map } = options;
 
   // Only request fields that exist on the service. Never add OBJECTID / FID aliases
@@ -188,6 +188,7 @@ async function buildUpdatesForLayer(options: {
   const updates: Array<{ attributes: Record<string, unknown> }> = [];
   let matched = 0;
   let skipped = 0;
+  const matchedKeys = new Set<string>();
 
   for (const feature of features) {
     const attrs = feature.attributes ?? {};
@@ -215,6 +216,7 @@ async function buildUpdatesForLayer(options: {
       skipped++;
       continue;
     }
+    matchedKeys.add(key);
 
     const next: Record<string, unknown> = { [oidField]: objectId };
     let changed = false;
@@ -228,7 +230,7 @@ async function buildUpdatesForLayer(options: {
     if (changed) updates.push({ attributes: next });
   }
 
-  return { updates, matched, skipped };
+  return { updates, matched, skipped, matchedKeys: Array.from(matchedKeys) };
 }
 
 /**
@@ -242,7 +244,7 @@ async function applyLevelFromCsvByKey(options: {
   tableHeaders: string[];
   csvByKey: Map<string, Record<string, string>>;
   map: NonNullable<ReturnType<typeof getMapController>>;
-}): Promise<{ matched: number; updated: number; skipped: number; errors: string[] }> {
+}): Promise<{ matched: number; updated: number; skipped: number; errors: string[]; matchedKeys: string[] }> {
   const { levelId, fieldIds, mode, tableHeaders, csvByKey, map } = options;
   const level = getAdminLevel(levelId);
   const boundary = map.findLayer(level.layerTitles.boundary);
@@ -252,6 +254,7 @@ async function applyLevelFromCsvByKey(options: {
       updated: 0,
       skipped: 0,
       errors: [`Layer "${level.layerTitles.boundary}" was not found in the web map.`],
+      matchedKeys: [],
     };
   }
 
@@ -275,6 +278,7 @@ async function applyLevelFromCsvByKey(options: {
       updated: 0,
       skipped: 0,
       errors: [`No matching indicator fields on ${level.label} layer.`],
+      matchedKeys: [],
     };
   }
 
@@ -296,6 +300,7 @@ async function applyLevelFromCsvByKey(options: {
       updated: 0,
       skipped: 0,
       errors: [errorMessage(err, `Failed to query layer "${boundary.title}".`)],
+      matchedKeys: [],
     };
   }
 
@@ -374,6 +379,7 @@ async function applyLevelFromCsvByKey(options: {
     updated,
     skipped: boundaryResult.skipped,
     errors: layerErrors,
+    matchedKeys: boundaryResult.matchedKeys,
   };
 }
 
@@ -388,11 +394,12 @@ async function buildDissolvedParentMaps(options: {
   fieldMap: FieldMapEntry[];
   map: NonNullable<ReturnType<typeof getMapController>>;
   unionLevel: ReturnType<typeof getAdminLevel>;
+  matchedUnionKeys: Set<string>;
 }): Promise<{
   byLevel: Map<AdminLevelId, Map<string, Record<string, string>>>;
   parentsFromCsv: boolean;
 }> {
-  const { table, joinHeader, fieldMap, map, unionLevel } = options;
+  const { table, joinHeader, fieldMap, map, unionLevel, matchedUnionKeys } = options;
 
   const parentHeaders: Partial<Record<AdminLevelId, string | null>> = {
     upazila: findHeader(table.headers, ["adm3_en", "Upazila", "upazila"]),
@@ -473,8 +480,10 @@ async function buildDissolvedParentMaps(options: {
     const unionKey = String(csvRow[joinHeader] ?? "")
       .trim()
       .toLowerCase();
-    if (!unionKey) continue;
+    if (!unionKey || !matchedUnionKeys.has(unionKey)) continue;
 
+    // Aggregate only CSV rows matched to an existing Union Boundary feature.
+    // Unmatched CSV rows must never affect parent-level totals.
     // Collect numeric values for this CSV row (only fields in fieldMap)
     const fieldValues: Record<string, number> = {};
     let hasAny = false;
@@ -584,12 +593,26 @@ export async function applyCsvUpdates(options: {
   }
 
   const csvByKey = new Map<string, Record<string, string>>();
+  const duplicateKeys = new Set<string>();
   for (const row of table.rows) {
     const key = String(row[joinHeader] ?? "")
       .trim()
       .toLowerCase();
     if (!key) continue;
+    if (csvByKey.has(key)) {
+      duplicateKeys.add(key);
+      continue;
+    }
     csvByKey.set(key, row);
+  }
+
+  // Name joins must be unambiguous. Previously a later duplicate silently
+  // replaced the earlier row, potentially applying the wrong indicator values.
+  if (duplicateKeys.size) {
+    const examples = Array.from(duplicateKeys).slice(0, 5).join(", ");
+    throw new Error(
+      `The CSV contains duplicate ${level.label} name(s) in "${joinHeader}" (${examples}${duplicateKeys.size > 5 ? ", …" : ""}). Because this update joins by administrative name, each name must identify one row. Remove duplicates or use a uniquely identifying name column before applying the update.`,
+    );
   }
 
   if (!csvByKey.size) {
@@ -629,6 +652,7 @@ export async function applyCsvUpdates(options: {
         fieldMap,
         map,
         unionLevel: level,
+        matchedUnionKeys: new Set(primary.matchedKeys),
       });
 
       for (const parentId of PARENT_LEVELS) {
