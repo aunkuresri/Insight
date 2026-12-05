@@ -110,6 +110,112 @@ function addValues(current: unknown, csvVal: number): number {
   return existing + csvVal;
 }
 
+/**
+ * Resolve a stored service field without the symbology helper's optional
+ * scale-field preference. Data updates must always write raw indicator values.
+ */
+function resolveStoredFieldName(schema: FieldInfo[], canonical: string): string | null {
+  if (!canonical) return null;
+  const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const forms = new Set([canonical]);
+  if (canonical.endsWith("s") && canonical.length > 1) forms.add(canonical.slice(0, -1));
+  else forms.add(`${canonical}s`);
+
+  for (const form of forms) {
+    const lower = form.toLowerCase();
+    const compact = normalize(form);
+    const hit =
+      schema.find((f) => f.name.toLowerCase() === lower) ??
+      schema.find((f) => (f.alias || "").toLowerCase() === lower) ??
+      schema.find((f) => normalize(f.name) === compact) ??
+      schema.find((f) => normalize(f.alias || "") === compact);
+    if (hit) return hit.name;
+  }
+  return null;
+}
+
+/**
+ * Recalculate selected indicators' *_S100 fields from the current raw values.
+ * Min/max is calculated independently for each indicator and each admin-level
+ * layer. Missing raw values are left untouched; a constant range maps to 0.
+ */
+async function recalculateScaleFieldsForLayer(options: {
+  layer: EsriLayer;
+  fieldIds: string[];
+  map: NonNullable<ReturnType<typeof getMapController>>;
+}): Promise<{ updated: number; message?: string }> {
+  const { layer, fieldIds, map } = options;
+  const schema = map.schemaOf(layer);
+  const oidField = oidFieldFromSchema(schema, layer);
+  const pairs = fieldIds.flatMap((id) => {
+    const rawField = resolveStoredFieldName(schema, id);
+    if (!rawField) return [];
+    const scaleField =
+      resolveStoredFieldName(schema, `${id}_S100`) ??
+      resolveStoredFieldName(schema, `${rawField}_S100`);
+    return scaleField ? [{ rawField, scaleField }] : [];
+  });
+  if (!pairs.length) return { updated: 0 };
+
+  const outFields = Array.from(
+    new Set([oidField, ...pairs.flatMap((pair) => [pair.rawField, pair.scaleField])]),
+  );
+  const features = await map.queryAttributes(layer, {
+    where: "1=1",
+    outFields,
+    returnGeometry: false,
+    num: 50_000,
+  });
+
+  const valuesByField = new Map<string, Map<string, number>>();
+  const ranges = new Map<string, { min: number; max: number }>();
+  for (const pair of pairs) {
+    const values = new Map<string, number>();
+    let min = Infinity;
+    let max = -Infinity;
+    for (const feature of features) {
+      const attrs = feature.attributes ?? {};
+      const oid = attrGet(attrs, oidField);
+      const raw = attrGet(attrs, pair.rawField);
+      if (oid == null || raw == null || String(raw).trim() === "") continue;
+      const value = Number(String(raw).replace(/,/g, "").trim());
+      if (!Number.isFinite(value)) continue;
+      const key = String(oid);
+      values.set(key, value);
+      min = Math.min(min, value);
+      max = Math.max(max, value);
+    }
+    if (values.size) {
+      valuesByField.set(pair.scaleField, values);
+      ranges.set(pair.scaleField, { min, max });
+    }
+  }
+
+  const updates: Array<{ attributes: Record<string, unknown> }> = [];
+  for (const feature of features) {
+    const attrs = feature.attributes ?? {};
+    const oid = attrGet(attrs, oidField);
+    if (oid == null) continue;
+    const next: Record<string, unknown> = { [oidField]: oid };
+    let changed = false;
+    for (const pair of pairs) {
+      const values = valuesByField.get(pair.scaleField);
+      const range = ranges.get(pair.scaleField);
+      const value = values?.get(String(oid));
+      if (value == null || !range) continue;
+      const scaled =
+        range.max === range.min ? 0 : ((value - range.min) / (range.max - range.min)) * 100;
+      next[pair.scaleField] = Number(scaled.toFixed(2));
+      changed = true;
+    }
+    if (changed) updates.push({ attributes: next });
+  }
+
+  if (!updates.length) return { updated: 0 };
+  const result = await map.applyEdits(layer, updates);
+  return { updated: result.updated };
+}
+
 type FieldMapEntry = {
   catalogId: string;
   serviceName: string;
@@ -127,7 +233,7 @@ function buildFieldMap(
   const seenService = new Set<string>();
 
   for (const id of fieldIds) {
-    const serviceName = resolveFieldName(schema, id);
+    const serviceName = resolveStoredFieldName(schema, id);
     if (!serviceName) {
       missingInLayer.push(labelForField(id));
     } else if (!PROTECTED.has(serviceName.toLowerCase())) {
@@ -142,16 +248,6 @@ function buildFieldMap(
       } else if (!seenService.has(serviceName.toLowerCase())) {
         seenService.add(serviceName.toLowerCase());
         fieldMap.push({ catalogId: id, serviceName, csvHeader });
-      }
-    }
-
-    const scaleId = `${id}_S100`;
-    const scaleService = resolveFieldName(schema, scaleId);
-    if (scaleService && !PROTECTED.has(scaleService.toLowerCase())) {
-      const scaleHeader = findHeader(headers, [scaleId, scaleService, `${labelForField(id)} S100`]);
-      if (scaleHeader && !seenService.has(scaleService.toLowerCase())) {
-        seenService.add(scaleService.toLowerCase());
-        fieldMap.push({ catalogId: scaleId, serviceName: scaleService, csvHeader: scaleHeader });
       }
     }
   }
@@ -328,8 +424,8 @@ async function applyLevelFromCsvByKey(options: {
       const chartFieldMap: FieldMapEntry[] = [];
       for (const entry of fieldMap) {
         const chartField =
-          resolveFieldName(chartSchema, entry.serviceName) ??
-          resolveFieldName(chartSchema, entry.catalogId);
+          resolveStoredFieldName(chartSchema, entry.serviceName) ??
+          resolveStoredFieldName(chartSchema, entry.catalogId);
         if (!chartField || PROTECTED.has(chartField.toLowerCase())) continue;
         chartFieldMap.push({ ...entry, serviceName: chartField });
       }
@@ -356,13 +452,26 @@ async function applyLevelFromCsvByKey(options: {
 
   let updated = 0;
   const layerErrors: string[] = [];
+  const successfullyUpdatedLayers: EsriLayer[] = [];
 
   for (const job of jobs) {
     try {
       const result = await map.applyEdits(job.layer, job.updates);
       updated = Math.max(updated, result.updated);
+      if (result.updated > 0) successfullyUpdatedLayers.push(job.layer);
     } catch (err) {
       layerErrors.push(`${job.layer.title}: ${errorMessage(err, "edit failed")}`);
+    }
+  }
+
+  // Recalculate _S100 after raw values are saved. Each Boundary / Chart layer
+  // computes its own min/max, so Division, District, Upazila and Union ranges
+  // remain independent as requested.
+  for (const layer of successfullyUpdatedLayers) {
+    try {
+      await recalculateScaleFieldsForLayer({ layer, fieldIds, map });
+    } catch (err) {
+      layerErrors.push(`${layer.title} _S100 recalculation: ${errorMessage(err, "failed")}`);
     }
   }
 
