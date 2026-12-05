@@ -27,6 +27,8 @@ import { labelForField } from "@/config/indicators";
 import { resolveFieldName, type FieldInfo } from "@/lib/gis/fields";
 import { getMapController, type EsriLayer } from "@/lib/gis/map-controller";
 import { findHeader, parseNumber, type CsvTable } from "./csv";
+import { addFieldToWebMapLayers } from "./add-layer-field";
+import { INDICATOR_GROUPS } from "@/config/indicators";
 
 export type UpdateMode = "append" | "append_replace";
 
@@ -35,6 +37,7 @@ export type ApplyCsvResult = {
   updated: number;
   skipped: number;
   message: string;
+  createdFields: Array<{ id: string; label: string }>;
 };
 
 const JOIN_KEYS = ["adm1_en", "adm2_en", "adm3_en", "adm4_en"] as const;
@@ -108,6 +111,81 @@ function addValues(current: unknown, csvVal: number): number {
   const c = Number(current);
   const existing = Number.isFinite(c) ? c : 0;
   return existing + csvVal;
+}
+
+function sanitizeNewFieldName(raw: string): string {
+  let name = raw.trim().replace(/\\s+/g, "_").replace(/[^A-Za-z0-9_]/g, "_");
+  if (!/^[A-Za-z]/.test(name)) name = `F_${name}`;
+  // Reserve room for the required _S100 companion field.
+  return name.slice(0, 58);
+}
+
+function isNumericCsvColumn(table: CsvTable, header: string): boolean {
+  let foundNumber = false;
+  for (const row of table.rows) {
+    const raw = String(row[header] ?? "").trim();
+    if (!raw) continue;
+    if (parseNumber(raw) == null) return false;
+    foundNumber = true;
+  }
+  return foundNumber;
+}
+
+/**
+ * Create missing numeric CSV columns and their scale companions on the map's
+ * hosted feature layers. Existing fields still require the usual UI selection;
+ * only genuinely new numeric headers are automatically added to this update.
+ */
+async function createMissingCsvIndicatorFields(options: {
+  table: CsvTable;
+  boundarySchema: FieldInfo[];
+}): Promise<Array<{ id: string; label: string }>> {
+  const { table, boundarySchema } = options;
+  const schemaNames = new Set(boundarySchema.map((f) => f.name.toLowerCase()));
+  const schemaAliases = new Set(boundarySchema.map((f) => (f.alias || "").toLowerCase()));
+  const candidates: Array<{ id: string; label: string; header: string }> = [];
+  const seenNames = new Map<string, string>();
+
+  for (const header of table.headers) {
+    if (!header.trim() || findHeader([header], [...JOIN_KEYS, ...SYSTEM_FIELDS]) || PROTECTED.has(header.toLowerCase())) {
+      continue;
+    }
+    if (!isNumericCsvColumn(table, header)) continue;
+    const id = sanitizeNewFieldName(header);
+    if (!id || PROTECTED.has(id.toLowerCase())) continue;
+    const lower = id.toLowerCase();
+    const previous = seenNames.get(lower);
+    if (previous && previous !== header) {
+      throw new Error(`CSV columns "${previous}" and "${header}" map to the same field name "${id}". Rename one of them and retry.`);
+    }
+    seenNames.set(lower, header);
+    if (schemaNames.has(lower) || schemaAliases.has(header.toLowerCase())) continue;
+    candidates.push({ id, label: header.trim(), header });
+  }
+
+  const created: Array<{ id: string; label: string }> = [];
+  for (const candidate of candidates) {
+    const rawResult = await addFieldToWebMapLayers({
+      name: candidate.id,
+      alias: candidate.label,
+      type: "Double",
+    });
+    if (rawResult.failed.length) {
+      throw new Error(`Could not create new CSV field "${candidate.label}" on all hosted layers. ${rawResult.message}`);
+    }
+
+    const scaleId = `${candidate.id}_S100`;
+    const scaleResult = await addFieldToWebMapLayers({
+      name: scaleId,
+      alias: `${candidate.label} S100`,
+      type: "Double",
+    });
+    if (scaleResult.failed.length) {
+      throw new Error(`Created "${candidate.id}", but could not create its ${scaleId} scale field on all hosted layers. ${scaleResult.message}`);
+    }
+    created.push({ id: candidate.id, label: candidate.label });
+  }
+  return created;
 }
 
 /**
@@ -354,7 +432,15 @@ async function applyLevelFromCsvByKey(options: {
     };
   }
 
-  const schema = map.schemaOf(boundary);
+  let schema = map.schemaOf(boundary);
+  const createdFields =
+    levelId === "union"
+      ? await createMissingCsvIndicatorFields({ table, boundarySchema: schema })
+      : [];
+  if (createdFields.length) {
+    fieldIds = Array.from(new Set([...fieldIds, ...createdFields.map((field) => field.id)]));
+    schema = map.schemaOf(boundary);
+  }
   const oidField = oidFieldFromSchema(schema, boundary);
   try {
     (boundary as { objectIdField?: string }).objectIdField = oidField;
@@ -662,7 +748,8 @@ export async function applyCsvUpdates(options: {
   mode: UpdateMode;
   table: CsvTable;
 }): Promise<ApplyCsvResult> {
-  const { levelId, fieldIds, mode, table } = options;
+  const { levelId, mode, table } = options;
+  let fieldIds = [...options.fieldIds];
   const map = getMapController();
   if (!map?.view) throw new Error("Map is not ready. Open the dashboard map first, then try again.");
   if (!fieldIds.length) throw new Error("Select at least one indicator field.");
@@ -834,6 +921,7 @@ export async function applyCsvUpdates(options: {
     matched: primary.matched,
     updated: totalUpdated,
     skipped: primary.skipped,
-    message: `Updated ${level.label} (${mode === "append" ? "Append" : "Append and Replace"}). ${levelMessages.join(" · ")}. OID field: ${oidField}.`,
+    message: `Updated ${level.label} (${mode === "append" ? "Append" : "Append and Replace"}). ${levelMessages.join(" · ")}.${createdFields.length ? ` Added new numeric field(s): ${createdFields.map((field) => field.label).join(", ")} with _S100 companions.` : ""} OID field: ${oidField}.`,
+    createdFields,
   };
 }
