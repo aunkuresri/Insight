@@ -176,6 +176,7 @@ async function createMissingCsvIndicatorFields(options: {
       name: candidate.id,
       alias: candidate.label,
       type: "Double",
+      boundaryOnly: true,
     });
     if (rawResult.failed.length) {
       throw new Error(`Could not create new CSV field "${candidate.label}" on all hosted layers. ${rawResult.message}`);
