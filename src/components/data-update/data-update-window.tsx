@@ -192,10 +192,6 @@ export function DataUpdateWindow() {
       setError("Attach a CSV file first.");
       return;
     }
-    if (!fieldIds.length) {
-      setError("Select at least one indicator field.");
-      return;
-    }
     if (!mapReady) {
       setError("Wait until the web map finishes loading before running an update.");
       return;
@@ -241,7 +237,7 @@ export function DataUpdateWindow() {
     }
   };
 
-  const canRunAdd = mapReady && !busy && Boolean(table) && fieldIds.length > 0;
+  const canRunAdd = mapReady && !busy && Boolean(table);
 
   const createGroup = () => {
     const id = newGroupId.trim() || newGroupLabel.trim().replace(/\s+/g, "_");
