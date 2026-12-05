@@ -205,6 +205,27 @@ export function DataUpdateWindow() {
     setResultMessage(null);
     try {
       const result = await applyCsvUpdates({ levelId, fieldIds, mode, table });
+      if (result.createdFields.length) {
+        const known = new Set(catalog.flatMap((group) => group.fields.map((field) => field.id.toLowerCase())));
+        const newFields = result.createdFields.filter((field) => !known.has(field.id.toLowerCase()));
+        if (newFields.length) {
+          const targetGroupId = catalog[0]?.id;
+          if (targetGroupId) {
+            const nextCatalog = catalog.map((group) =>
+              group.id !== targetGroupId
+                ? group
+                : {
+                    ...group,
+                    fields: [
+                      ...group.fields,
+                      ...newFields.map((field) => ({ id: field.id, label: field.label })),
+                    ],
+                  },
+            );
+            persistCatalog(nextCatalog);
+          }
+        }
+      }
       const msg =
         result.message ||
         `Update finished. Matched ${result.matched}, updated ${result.updated}, skipped ${result.skipped}.`;
