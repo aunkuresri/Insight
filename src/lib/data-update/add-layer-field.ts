@@ -14,6 +14,8 @@ export type AddLayerFieldInput = {
   alias: string;
   /** UI type: Double | Integer | String | Date */
   type: string;
+  /** Restrict automatic CSV field creation to configured Boundary layers. */
+  boundaryOnly?: boolean;
 };
 
 export type AddLayerFieldResult = {
@@ -291,7 +293,7 @@ function collectTargetLayers(
 }
 
 /**
- * Create the attribute column on every Boundary and Chart layer in the web map.
+ * Create the attribute column on all feature layers, or Boundary layers only when requested.
  */
 export async function addFieldToWebMapLayers(input: AddLayerFieldInput): Promise<AddLayerFieldResult> {
   const name = sanitizeFieldName(input.name);
@@ -317,7 +319,11 @@ export async function addFieldToWebMapLayers(input: AddLayerFieldInput): Promise
   }
 
   const fieldDef = fieldDefinition(name, input.alias || name, input.type);
-  const targets = collectTargetLayers(map);
+  const targets = input.boundaryOnly
+    ? ADMIN_LEVELS.map((level) => map.findLayer(level.layerTitles.boundary)).filter(
+        (layer): layer is EsriLayer => Boolean(layer && layer.type === "feature"),
+      )
+    : collectTargetLayers(map);
 
   if (!targets.length) {
     return {
