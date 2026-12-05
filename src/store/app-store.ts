@@ -160,6 +160,10 @@ const initialGroup = INDICATOR_GROUPS.some((group) => group.id === configuredIni
 const initialColumns = defaultRankingColumns(initialGroup);
 
 let analyticsRequestId = 0;
+let initialSymbologyApplyStarted = false;
+
+const DEFAULT_BOUNDARY_SYMBOLOGY_FIELDS = ["Male_Population", "Female_Population"];
+const DEFAULT_CHART_SYMBOLOGY_FIELDS = ["crime", "judgmental", "resilience"];
 
 export const useAppStore = create<AppState>((set, get) => ({
   mapReady: false,
@@ -186,8 +190,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectionInfo: null,
   symLayerGroup: "boundary",
   symAdminLevel: "all",
-  symBrowseGroup: INDICATOR_GROUPS[0]?.id ?? null,
-  symFieldsByGroup: { boundary: [], chart: [] },
+  symBrowseGroup: "Demography",
+  symFieldsByGroup: {
+    boundary: [...DEFAULT_BOUNDARY_SYMBOLOGY_FIELDS],
+    chart: [...DEFAULT_CHART_SYMBOLOGY_FIELDS],
+  },
   kpiSymbologyGroup: null,
   kpiSymbologyFields: { boundary: [], chart: [] },
   symScheme: "Auto",
@@ -207,6 +214,28 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (ready) {
       void get().refreshFilterOptions();
       void get().refreshAnalytics();
+
+      // Apply the requested default Boundary and Chart styles on each fresh app load.
+      if (!initialSymbologyApplyStarted) {
+        initialSymbologyApplyStarted = true;
+        void (async () => {
+          set({
+            symLayerGroup: "boundary",
+            symBrowseGroup: "Demography",
+            symFieldsByGroup: {
+              boundary: [...DEFAULT_BOUNDARY_SYMBOLOGY_FIELDS],
+              chart: [...DEFAULT_CHART_SYMBOLOGY_FIELDS],
+            },
+          });
+          await get().applySymbology();
+
+          set({ symLayerGroup: "chart", symBrowseGroup: "Incident" });
+          await get().applySymbology();
+
+          // Leave the panel on Boundary / Demography as the initial view.
+          set({ symLayerGroup: "boundary", symBrowseGroup: "Demography" });
+        })();
+      }
     }
   },
   setMapError: (message) => set({ mapError: message }),
