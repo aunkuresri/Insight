@@ -158,7 +158,11 @@ async function createMissingCsvIndicatorFields(options: {
       throw new Error(`CSV columns "${previous}" and "${header}" map to the same field name "${id}". Rename one of them and retry.`);
     }
     seenNames.set(lower, header);
-    if (schemaNames.has(lower) || schemaAliases.has(header.toLowerCase())) continue;
+    const rawExists = schemaNames.has(lower) || schemaAliases.has(header.toLowerCase());
+    const scaleExists = schemaNames.has(`${lower}_s100`);
+    // Ensure the companion field exists even if a prior partial schema update
+    // created the raw indicator but failed before adding its scale field.
+    if (rawExists && scaleExists) continue;
     candidates.push({ id, label: header.trim(), header });
   }
 
@@ -923,7 +927,7 @@ export async function applyCsvUpdates(options: {
     matched: primary.matched,
     updated: totalUpdated,
     skipped: primary.skipped,
-    message: `Updated ${level.label} (${mode === "append" ? "Append" : "Append and Replace"}). ${levelMessages.join(" · ")}.${createdFields.length ? ` Added new numeric field(s): ${createdFields.map((field) => field.label).join(", ")} with _S100 companions.` : ""} OID field: ${oidField}.`,
+    message: `Updated ${level.label} (${mode === "append" ? "Append" : "Append and Replace"}). ${levelMessages.join(" · ")}.${createdFields.length ? ` Added/prepared numeric field(s): ${createdFields.map((field) => field.label).join(", ")} with _S100 companions.` : ""} OID field: ${oidField}.`,
     createdFields,
   };
 }
