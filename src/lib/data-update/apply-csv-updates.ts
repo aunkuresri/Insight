@@ -28,7 +28,6 @@ import { resolveFieldName, type FieldInfo } from "@/lib/gis/fields";
 import { getMapController, type EsriLayer } from "@/lib/gis/map-controller";
 import { findHeader, parseNumber, type CsvTable } from "./csv";
 import { addFieldToWebMapLayers } from "./add-layer-field";
-import { INDICATOR_GROUPS } from "@/config/indicators";
 
 export type UpdateMode = "append" | "append_replace";
 
@@ -432,15 +431,7 @@ async function applyLevelFromCsvByKey(options: {
     };
   }
 
-  let schema = map.schemaOf(boundary);
-  const createdFields =
-    levelId === "union"
-      ? await createMissingCsvIndicatorFields({ table, boundarySchema: schema })
-      : [];
-  if (createdFields.length) {
-    fieldIds = Array.from(new Set([...fieldIds, ...createdFields.map((field) => field.id)]));
-    schema = map.schemaOf(boundary);
-  }
+  const schema = map.schemaOf(boundary);
   const oidField = oidFieldFromSchema(schema, boundary);
   try {
     (boundary as { objectIdField?: string }).objectIdField = oidField;
@@ -759,7 +750,7 @@ export async function applyCsvUpdates(options: {
   const boundary = map.findLayer(level.layerTitles.boundary);
   if (!boundary) throw new Error(`Layer "${level.layerTitles.boundary}" was not found in the web map.`);
 
-  const schema = map.schemaOf(boundary);
+  let schema = map.schemaOf(boundary);
   const oidField = oidFieldFromSchema(schema, boundary);
 
   try {
@@ -795,17 +786,6 @@ export async function applyCsvUpdates(options: {
     );
   }
 
-  const { fieldMap, missingInLayer, missingInCsv } = buildFieldMap(schema, fieldIds, table.headers);
-
-  if (!fieldMap.length) {
-    const parts: string[] = [];
-    if (missingInLayer.length) parts.push(`not in layer: ${missingInLayer.join(", ")}`);
-    if (missingInCsv.length) parts.push(`not in CSV: ${missingInCsv.join(", ")}`);
-    throw new Error(
-      `None of the selected fields were found in both the layer schema and the CSV headers${parts.length ? ` (${parts.join("; ")})` : ""}.`,
-    );
-  }
-
   const csvByKey = new Map<string, Record<string, string>>();
   const duplicateKeys = new Set<string>();
   for (const row of table.rows) {
@@ -831,6 +811,27 @@ export async function applyCsvUpdates(options: {
 
   if (!csvByKey.size) {
     throw new Error("No valid join keys found in the CSV.");
+  }
+
+  // New numeric CSV headers become service fields automatically on Union updates.
+  // Validate the join keys first so malformed CSVs never mutate hosted schemas.
+  const createdFields =
+    levelId === "union"
+      ? await createMissingCsvIndicatorFields({ table, boundarySchema: schema })
+      : [];
+  if (createdFields.length) {
+    fieldIds = Array.from(new Set([...fieldIds, ...createdFields.map((field) => field.id)]));
+    schema = map.schemaOf(boundary);
+  }
+
+  const { fieldMap, missingInLayer, missingInCsv } = buildFieldMap(schema, fieldIds, table.headers);
+  if (!fieldMap.length) {
+    const parts: string[] = [];
+    if (missingInLayer.length) parts.push(`not in layer: ${missingInLayer.join(", ")}`);
+    if (missingInCsv.length) parts.push(`not in CSV: ${missingInCsv.join(", ")}`);
+    throw new Error(
+      `None of the selected fields were found in both the layer schema and the CSV headers${parts.length ? ` (${parts.join("; ")})` : ""}.`,
+    );
   }
 
   // --- Primary level write (existing behaviour) ---
