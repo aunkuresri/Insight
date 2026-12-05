@@ -44,6 +44,10 @@ const JOIN_KEYS = ["adm1_en", "adm2_en", "adm3_en", "adm4_en"] as const;
 const SYSTEM_FIELDS = new Set([
   "objectid",
   "objectid_1",
+  "adm1_pcode",
+  "adm2_pcode",
+  "adm3_pcode",
+  "adm4_pcode",
   "fid",
   "oid",
   "globalid",
