@@ -2,16 +2,16 @@
  * Web-map attribute update (Append / Append and Replace).
  *
  * Ported behaviour from WebMap_Layer_Data_Update.pyt:
- * - Join on adm1_en / adm2_en / adm3_en / adm4_en (case-insensitive)
+ * - Join on adm1_pcode / adm2_pcode / adm3_pcode / adm4_pcode (case-insensitive)
  * - OID field taken from schema type oid / esriFieldTypeOID (never hard-coded OBJECTID)
  * - System / join keys never written
  * - Append = current + csv; Replace = csv value
  * - Geometry never touched
- * - Boundary + Chart updated by place-name join
+ * - Boundary + Chart updated by administrative-code (pcode) join
  * - *_S100 fields recalculated after raw values are written; new numeric CSV columns get scale fields
  *
  * Inside rule (default-on, no UI change):
- * When the CSV is applied at Union level (adm4_en), the same indicator values are
+ * When the CSV is applied at Union level (adm4_pcode), the same indicator values are
  * automatically dissolved (SUM) and written to parent levels:
  *   adm3_en → Upazila, adm2_en → District, adm1_en → Division
  * Parent names come from CSV columns when present, otherwise from matched Union
@@ -39,7 +39,7 @@ export type ApplyCsvResult = {
   createdFields: Array<{ id: string; label: string }>;
 };
 
-const JOIN_KEYS = ["adm1_en", "adm2_en", "adm3_en", "adm4_en"] as const;
+const JOIN_KEYS = ["adm1_pcode", "adm2_pcode", "adm3_pcode", "adm4_pcode"] as const;
 
 const SYSTEM_FIELDS = new Set([
   "objectid",
@@ -61,7 +61,7 @@ const SYSTEM_FIELDS = new Set([
   "last_edited_date",
 ]);
 
-const PROTECTED = new Set<string>([...JOIN_KEYS, ...SYSTEM_FIELDS]);
+const PROTECTED = new Set<string>([...JOIN_KEYS, ...SYSTEM_FIELDS, "adm1_en", "adm2_en", "adm3_en", "adm4_en"]);
 
 /** Parent levels to dissolve into when writing Union CSV (order: finest → coarsest). */
 const PARENT_LEVELS: AdminLevelId[] = ["upazila", "district", "division"];
@@ -450,9 +450,8 @@ async function applyLevelFromCsvByKey(options: {
   }
 
   const nameField =
-    resolveFieldName(schema, level.nameField) ??
     resolveFieldName(schema, level.codeField) ??
-    level.nameField;
+    level.codeField;
 
   const { fieldMap } = buildFieldMap(schema, fieldIds, tableHeaders);
   if (!fieldMap.length) {
@@ -512,9 +511,8 @@ async function applyLevelFromCsvByKey(options: {
         /* ignore */
       }
       const chartName =
-        resolveFieldName(chartSchema, level.nameField) ??
         resolveFieldName(chartSchema, level.codeField) ??
-        nameField;
+        level.codeField;
 
       const chartFieldMap: FieldMapEntry[] = [];
       for (const entry of fieldMap) {
@@ -616,9 +614,9 @@ async function buildDissolvedParentMaps(options: {
   const { table, joinHeader, fieldMap, map, unionLevel, matchedUnionKeys } = options;
 
   const parentHeaders: Partial<Record<AdminLevelId, string | null>> = {
-    upazila: findHeader(table.headers, ["adm3_en", "Upazila", "upazila"]),
-    district: findHeader(table.headers, ["adm2_en", "District", "district"]),
-    division: findHeader(table.headers, ["adm1_en", "Division", "division"]),
+    upazila: findHeader(table.headers, ["adm3_pcode", "Upazila Pcode", "upazila_pcode"]),
+    district: findHeader(table.headers, ["adm2_pcode", "District Pcode", "district_pcode"]),
+    division: findHeader(table.headers, ["adm1_pcode", "Division Pcode", "division_pcode"]),
   };
   const parentsFromCsv = Boolean(
     parentHeaders.upazila || parentHeaders.district || parentHeaders.division,
@@ -637,10 +635,9 @@ async function buildDissolvedParentMaps(options: {
     if (boundary) {
       const schema = map.schemaOf(boundary);
       const nameField =
-        resolveFieldName(schema, unionLevel.nameField) ??
         resolveFieldName(schema, unionLevel.codeField) ??
-        unionLevel.nameField;
-      const parentFields = ["adm1_en", "adm2_en", "adm3_en"]
+        unionLevel.codeField;
+      const parentFields = ["adm1_pcode", "adm2_pcode", "adm3_pcode"]
         .map((f) => resolveFieldName(schema, f) ?? f)
         .filter(Boolean);
       const outFields = Array.from(new Set([nameField, ...parentFields]));
@@ -677,11 +674,11 @@ async function buildDissolvedParentMaps(options: {
     if (!row) {
       // Seed with a synthetic join column so buildUpdatesForLayer can match on nameField
       const level = getAdminLevel(levelId);
-      row = { [level.nameField]: parentName.trim() };
-      // Also set common aliases so findHeader / join still works if nameField differs
-      row["adm3_en"] = levelId === "upazila" ? parentName.trim() : row["adm3_en"] ?? "";
-      row["adm2_en"] = levelId === "district" ? parentName.trim() : row["adm2_en"] ?? "";
-      row["adm1_en"] = levelId === "division" ? parentName.trim() : row["adm1_en"] ?? "";
+      row = { [level.codeField]: parentName.trim() };
+      // Synthetic parent rows are keyed by the administrative pcode.
+      row["adm3_pcode"] = levelId === "upazila" ? parentName.trim() : row["adm3_pcode"] ?? "";
+      row["adm2_pcode"] = levelId === "district" ? parentName.trim() : row["adm2_pcode"] ?? "";
+      row["adm1_pcode"] = levelId === "division" ? parentName.trim() : row["adm1_pcode"] ?? "";
       mapForLevel.set(key, row);
     }
     for (const [header, num] of Object.entries(fieldValues)) {
@@ -727,9 +724,9 @@ async function buildDissolvedParentMaps(options: {
       return "";
     };
 
-    const upz = resolveParent("upazila", "adm3_en", parentHeaders.upazila);
-    const dist = resolveParent("district", "adm2_en", parentHeaders.district);
-    const div = resolveParent("division", "adm1_en", parentHeaders.division);
+    const upz = resolveParent("upazila", "adm3_pcode", parentHeaders.upazila);
+    const dist = resolveParent("district", "adm2_pcode", parentHeaders.district);
+    const div = resolveParent("division", "adm1_pcode", parentHeaders.division);
 
     if (upz) accumulate("upazila", upz, fieldValues);
     if (dist) accumulate("district", dist, fieldValues);
@@ -769,29 +766,21 @@ export async function applyCsvUpdates(options: {
   }
 
   const nameField =
-    resolveFieldName(schema, level.nameField) ??
     resolveFieldName(schema, level.codeField) ??
-    level.nameField;
+    level.codeField;
 
   const joinHeader =
     findHeader(table.headers, [
-      level.nameField,
       level.codeField,
       nameField,
       ...JOIN_KEYS,
-      "NAME",
-      level.label,
-      level.shortLabel,
-      "Division",
-      "District",
-      "Upazila",
-      "Union",
-      "Ward",
+      `${level.label} Pcode`,
+      `${level.shortLabel} Pcode`,
     ]) ?? null;
 
   if (!joinHeader) {
     throw new Error(
-      `CSV must include a join column for ${level.label} (e.g. ${level.nameField}). Found columns: ${table.headers.slice(0, 12).join(", ")}${table.headers.length > 12 ? "…" : ""}.`,
+      `CSV must include a join column for ${level.label} (e.g. ${level.codeField}). Found columns: ${table.headers.slice(0, 12).join(", ")}${table.headers.length > 12 ? "…" : ""}.`,
     );
   }
 
@@ -814,7 +803,7 @@ export async function applyCsvUpdates(options: {
   if (duplicateKeys.size) {
     const examples = Array.from(duplicateKeys).slice(0, 5).join(", ");
     throw new Error(
-      `The CSV contains duplicate ${level.label} name(s) in "${joinHeader}" (${examples}${duplicateKeys.size > 5 ? ", …" : ""}). Because this update joins by administrative name, each name must identify one row. Remove duplicates or use a uniquely identifying name column before applying the update.`,
+      `The CSV contains duplicate ${level.label} name(s) in "${joinHeader}" (${examples}${duplicateKeys.size > 5 ? ", …" : ""}). Because this update joins by administrative pcode, each code must identify one row. Remove duplicates or use a uniquely identifying name column before applying the update.`,
     );
   }
 
@@ -890,10 +879,10 @@ export async function applyCsvUpdates(options: {
         const syntheticHeaders = Array.from(
           new Set([
             ...table.headers,
-            parentLevel.nameField,
-            "adm1_en",
-            "adm2_en",
-            "adm3_en",
+            parentLevel.codeField,
+            "adm1_pcode",
+            "adm2_pcode",
+            "adm3_pcode",
           ]),
         );
 
