@@ -344,6 +344,16 @@ export async function addFieldToWebMapLayers(input: AddLayerFieldInput): Promise
       featureLayerAdminUrl(layer);
       await postAddToDefinition(layer, fieldDef);
       created += 1;
+      // Keep the in-memory ArcGIS schema in sync so a second field (such as
+      // *_S100) and the immediate CSV edit can resolve the new attribute.
+      try {
+        const fields = (layer as { fields?: Array<Record<string, unknown>> }).fields;
+        if (Array.isArray(fields) && !fields.some((f) => String(f.name || "").toLowerCase() === name.toLowerCase())) {
+          fields.push({ ...fieldDef, type: String(fieldDef.type || "esriFieldTypeDouble") });
+        }
+      } catch {
+        /* the service schema remains authoritative */
+      }
       try {
         // Refresh only — do not await load() after schema change (can hang)
         (layer as { refresh?: () => void }).refresh?.();
