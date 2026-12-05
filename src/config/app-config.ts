@@ -9,7 +9,7 @@ export const APP_CONFIG = {
   portalUrl: "https://dev.esribangladesh.com/portal",
   webmapId: "681e0dc56df3495db7232db5bc84860c",
   /** Set a registered OAuth app id to enable IdentityManager. Leave blank for public web maps. */
-  oauthAppId: "", /**"RftqYktNS3HSPyy2",*/
+  oauthAppId: "gfm2104X3pPN0eXw",
   title: "Insight Hub Dashboard",
   subtitle: "Bangladesh Police",
   /** Optional kicker above the title; leave empty to hide. */
