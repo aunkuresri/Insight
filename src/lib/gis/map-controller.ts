@@ -620,6 +620,36 @@ export class MapController {
     return toFieldInfoFromEsri(layer.fields ?? []);
   }
 
+  /**
+   * Apply attribute updates to a hosted FeatureLayer.
+   * Keep ArcGIS layer edits behind the controller API used by data-update flows.
+   */
+  async applyEdits(
+    layer: EsriLayer,
+    updates: Array<{ attributes: Record<string, unknown> }>,
+  ): Promise<{ updated: number }> {
+    if (typeof layer.applyEdits !== "function") {
+      throw new Error(`Layer "${layer.title || layer.id || "unknown"}" does not expose ArcGIS applyEdits().`);
+    }
+    if (!updates.length) return { updated: 0 };
+
+    const result = await layer.applyEdits({ updateFeatures: updates });
+    const featureResults = result.updateFeatureResults ?? [];
+    const failures = featureResults.filter((item) => item.error);
+    if (failures.length) {
+      const first = failures[0].error as { message?: string; details?: string[] } | string;
+      const message =
+        typeof first === "string"
+          ? first
+          : first?.message || first?.details?.join("; ") || "ArcGIS rejected one or more feature edits.";
+      throw new Error(`${failures.length} of ${updates.length} feature edits failed: ${message}`);
+    }
+
+    // ArcGIS normally returns one result per update. Use successful result count
+    // when supplied; otherwise preserve compatibility with services omitting it.
+    return { updated: featureResults.length || updates.length };
+  }
+
   /** Subscribe to completed main-map filter applications. */
   onFiltersApplied(cb: () => void): () => void {
     this.filtersAppliedListeners.add(cb);
