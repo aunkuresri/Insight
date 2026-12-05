@@ -368,6 +368,32 @@ export async function addFieldToWebMapLayers(input: AddLayerFieldInput): Promise
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+
+      // A stale client-side layer.fields list can say the field is missing even
+      // though the hosted service already has it. ArcGIS is authoritative here:
+      // treat its duplicate-field response as an idempotent success so CSV
+      // application can continue instead of aborting on a partial schema update.
+      if (/already exists/i.test(msg)) {
+        skipped += 1;
+        try {
+          const fields = (layer as { fields?: Array<Record<string, unknown>> }).fields;
+          if (
+            Array.isArray(fields) &&
+            !fields.some((f) => String(f.name || "").toLowerCase() === name.toLowerCase())
+          ) {
+            fields.push({ ...fieldDef, type: String(fieldDef.type || "esriFieldTypeDouble") });
+          }
+        } catch {
+          /* service schema remains authoritative */
+        }
+        try {
+          (layer as { refresh?: () => void }).refresh?.();
+        } catch {
+          /* optional */
+        }
+        continue;
+      }
+
       failed.push(`${title}: ${msg}`);
     }
   }
