@@ -500,52 +500,7 @@ async function applyLevelFromCsvByKey(options: {
     });
   }
 
-  const chart = map.findLayer(level.layerTitles.chart);
-  if (chart) {
-    try {
-      const chartSchema = map.schemaOf(chart);
-      const chartOid = oidFieldFromSchema(chartSchema, chart);
-      try {
-        (chart as { objectIdField?: string }).objectIdField = chartOid;
-      } catch {
-        /* ignore */
-      }
-      const chartName =
-        resolveFieldName(chartSchema, level.codeField) ??
-        level.codeField;
 
-      const chartFieldMap: FieldMapEntry[] = [];
-      for (const entry of fieldMap) {
-        const chartField =
-          resolveStoredFieldName(chartSchema, entry.serviceName) ??
-          resolveStoredFieldName(chartSchema, entry.catalogId);
-        if (!chartField || PROTECTED.has(chartField.toLowerCase())) continue;
-        chartFieldMap.push({ ...entry, serviceName: chartField });
-      }
-
-      if (chartFieldMap.length) {
-        const chartResult = await buildUpdatesForLayer({
-          layer: chart,
-          schema: chartSchema,
-          nameField: chartName,
-          oidField: chartOid,
-          fieldMap: chartFieldMap,
-          csvByKey,
-          mode,
-          map,
-        });
-        if (chartResult.updates.length) {
-          jobs.push({
-            layer: chart,
-            updates: chartResult.updates,
-            fieldIds: chartFieldMap.map((entry) => entry.catalogId),
-          });
-        }
-      }
-    } catch {
-      /* chart optional */
-    }
-  }
 
   let updated = 0;
   const layerErrors: string[] = [];
@@ -563,9 +518,8 @@ async function applyLevelFromCsvByKey(options: {
     }
   }
 
-  // Recalculate _S100 after raw values are saved. Each Boundary / Chart layer
-  // computes its own min/max, so Division, District, Upazila and Union ranges
-  // remain independent as requested.
+  // Recalculate _S100 only on successfully updated Boundary layers.
+  // CSV data updates must never write to Chart layers.
   for (const entry of successfullyUpdatedLayers) {
     try {
       await recalculateScaleFieldsForLayer({
