@@ -215,10 +215,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshFilterOptions();
       void get().refreshAnalytics();
 
-      // Apply the requested default Boundary and Chart styles on each fresh app load.
+      // Allow hosted layer schemas/fields to finish initializing before applying defaults.
       if (!initialSymbologyApplyStarted) {
         initialSymbologyApplyStarted = true;
         void (async () => {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 3000));
           set({
             symLayerGroup: "boundary",
             symBrowseGroup: "Demography",
