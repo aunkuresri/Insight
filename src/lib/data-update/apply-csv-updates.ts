@@ -8,7 +8,7 @@
  * - Append = current + csv; Replace = csv value
  * - Geometry never touched
  * - Boundary + Chart updated by place-name join
- * - Optional *_S100 scale columns written when present in CSV and on layer
+ * - *_S100 fields recalculated after raw values are written; new numeric CSV columns get scale fields
  *
  * Inside rule (default-on, no UI change):
  * When the CSV is applied at Union level (adm4_en), the same indicator values are
@@ -743,7 +743,6 @@ export async function applyCsvUpdates(options: {
   let fieldIds = [...options.fieldIds];
   const map = getMapController();
   if (!map?.view) throw new Error("Map is not ready. Open the dashboard map first, then try again.");
-  if (!fieldIds.length) throw new Error("Select at least one indicator field.");
   if (!table.rows.length) throw new Error("The CSV has no data rows.");
 
   const level = getAdminLevel(levelId);
@@ -830,7 +829,9 @@ export async function applyCsvUpdates(options: {
     if (missingInLayer.length) parts.push(`not in layer: ${missingInLayer.join(", ")}`);
     if (missingInCsv.length) parts.push(`not in CSV: ${missingInCsv.join(", ")}`);
     throw new Error(
-      `None of the selected fields were found in both the layer schema and the CSV headers${parts.length ? ` (${parts.join("; ")})` : ""}.`,
+      fieldIds.length
+        ? `None of the selected fields were found in both the layer schema and the CSV headers${parts.length ? ` (${parts.join("; ")})` : ""}.`
+        : "Select an existing indicator or include at least one new numeric CSV column to add.",
     );
   }
 
