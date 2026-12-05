@@ -400,10 +400,18 @@ async function applyLevelFromCsvByKey(options: {
     };
   }
 
-  type Job = { layer: EsriLayer; updates: Array<{ attributes: Record<string, unknown> }> };
+  type Job = {
+    layer: EsriLayer;
+    updates: Array<{ attributes: Record<string, unknown> }>;
+    fieldIds: string[];
+  };
   const jobs: Job[] = [];
   if (boundaryResult.updates.length) {
-    jobs.push({ layer: boundary, updates: boundaryResult.updates });
+    jobs.push({
+      layer: boundary,
+      updates: boundaryResult.updates,
+      fieldIds: fieldMap.map((entry) => entry.catalogId),
+    });
   }
 
   const chart = map.findLayer(level.layerTitles.chart);
@@ -442,7 +450,11 @@ async function applyLevelFromCsvByKey(options: {
           map,
         });
         if (chartResult.updates.length) {
-          jobs.push({ layer: chart, updates: chartResult.updates });
+          jobs.push({
+            layer: chart,
+            updates: chartResult.updates,
+            fieldIds: chartFieldMap.map((entry) => entry.catalogId),
+          });
         }
       }
     } catch {
@@ -452,13 +464,15 @@ async function applyLevelFromCsvByKey(options: {
 
   let updated = 0;
   const layerErrors: string[] = [];
-  const successfullyUpdatedLayers: EsriLayer[] = [];
+  const successfullyUpdatedLayers: Array<{ layer: EsriLayer; fieldIds: string[] }> = [];
 
   for (const job of jobs) {
     try {
       const result = await map.applyEdits(job.layer, job.updates);
       updated = Math.max(updated, result.updated);
-      if (result.updated > 0) successfullyUpdatedLayers.push(job.layer);
+      if (result.updated > 0) {
+        successfullyUpdatedLayers.push({ layer: job.layer, fieldIds: job.fieldIds });
+      }
     } catch (err) {
       layerErrors.push(`${job.layer.title}: ${errorMessage(err, "edit failed")}`);
     }
@@ -467,11 +481,15 @@ async function applyLevelFromCsvByKey(options: {
   // Recalculate _S100 after raw values are saved. Each Boundary / Chart layer
   // computes its own min/max, so Division, District, Upazila and Union ranges
   // remain independent as requested.
-  for (const layer of successfullyUpdatedLayers) {
+  for (const entry of successfullyUpdatedLayers) {
     try {
-      await recalculateScaleFieldsForLayer({ layer, fieldIds, map });
+      await recalculateScaleFieldsForLayer({
+        layer: entry.layer,
+        fieldIds: entry.fieldIds,
+        map,
+      });
     } catch (err) {
-      layerErrors.push(`${layer.title} _S100 recalculation: ${errorMessage(err, "failed")}`);
+      layerErrors.push(`${entry.layer.title} _S100 recalculation: ${errorMessage(err, "failed")}`);
     }
   }
 
