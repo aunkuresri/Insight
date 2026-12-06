@@ -155,6 +155,30 @@ export function DataUpdateWindow() {
 
   if (!open) return null;
 
+  const renameGroupLabel = (groupId: string) => {
+    const group = catalog.find((item) => item.id === groupId);
+    if (!group) return;
+    const label = window.prompt("Rename indicator group", group.label)?.trim();
+    if (!label || label === group.label) return;
+    persistCatalog(catalog.map((item) => item.id === groupId ? { ...item, label } : item));
+    setResultMessage(`Renamed indicator group to "${label}".`);
+    setError(null);
+  };
+
+  const renameFieldLabel = (groupId: string, fieldId: string) => {
+    const group = catalog.find((item) => item.id === groupId);
+    const field = group?.fields.find((item) => item.id === fieldId);
+    if (!group || !field) return;
+    const label = window.prompt("Rename indicator field", field.label)?.trim();
+    if (!label || label === field.label) return;
+    persistCatalog(catalog.map((item) => item.id !== groupId ? item : {
+      ...item,
+      fields: item.fields.map((entry) => entry.id === fieldId ? { ...entry, label } : entry),
+    }));
+    setResultMessage(`Renamed indicator field to "${label}".`);
+    setError(null);
+  };
+
   const persistCatalog = (next: IndicatorGroup[]) => {
     setCatalog(next);
     saveIndicatorCatalog(next);
@@ -680,11 +704,31 @@ export function DataUpdateWindow() {
                         <h2>{g.label}</h2>
                         <span className="method-tag">{g.fields.length}</span>
                       </summary>
+                      <div className="data-update-form-actions" style={{ justifyContent: "flex-end", marginTop: "-0.25rem" }}>
+                        <button
+                          type="button"
+                          className="data-update-icon-btn"
+                          title={`Rename group ${g.label}`}
+                          aria-label={`Rename group ${g.label}`}
+                          onClick={() => renameGroupLabel(g.id)}
+                        >
+                          <calcite-icon icon="pencil" scale="s" />
+                        </button>
+                      </div>
                       {g.fields.length ? (
                         <ul className="data-update-field-list" role="list">
                           {g.fields.map((f) => (
                             <li key={f.id} className="data-update-field-row" role="listitem">
                               <span className="data-update-field-row-label">{f.label}</span>
+                              <button
+                                type="button"
+                                className="data-update-icon-btn"
+                                title={`Rename field ${f.label}`}
+                                aria-label={`Rename field ${f.label}`}
+                                onClick={() => renameFieldLabel(g.id, f.id)}
+                              >
+                                <calcite-icon icon="pencil" scale="s" />
+                              </button>
                               <select
                                 className="data-update-input data-update-input--sm"
                                 value={g.id}
