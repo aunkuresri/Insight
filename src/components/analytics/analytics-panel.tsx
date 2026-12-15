@@ -5,6 +5,7 @@ import { KpiStrip } from "@/components/analytics/kpi-strip";
 import { RankingTable } from "@/components/analytics/ranking-table";
 import { LocationFilters } from "@/components/filters/location-filters";
 import { useAppStore } from "@/store/app-store";
+import { IndicatorGroupIcon } from "@/components/indicator-group-icon";
 
 export function AnalyticsPanel() {
   const levelMode = useAppStore((s) => s.levelMode);
@@ -95,6 +96,7 @@ export function AnalyticsPanel() {
                   aria-pressed={on}
                   onClick={() => setAnalyticsGroup(item.id)}
                 >
+                  <IndicatorGroupIcon groupId={item.id} />
                   {item.label}
                 </button>
               );
