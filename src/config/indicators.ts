@@ -51,7 +51,7 @@ export const INDICATOR_GROUPS: IndicatorGroup[] = [
   {
     id: "Socio-Economic",
     label: "Socio-Economic",
-    description: "Households, employment, literacy and socio-economic indicators",
+    description: "Households, employment and socio-economic indicators",
     fields: [
       { id: "total_households", label: "Total Households" },
       { id: "pucca_households", label: "Pucca Households" },
