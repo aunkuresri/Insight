@@ -19,6 +19,7 @@ import { isNumericField, type FieldInfo } from "@/lib/gis/fields";
 import { getMapController } from "@/lib/gis/map-controller";
 import { useAppStore } from "@/store/app-store";
 import { useUiStore } from "@/store/ui-store";
+import { IndicatorGroupIcon } from "@/components/indicator-group-icon";
 
 type MainTab = "add" | "modify";
 type ModifyTab = "add_field" | "modify_field" | "modify_group";
@@ -446,6 +447,7 @@ export function DataUpdateWindow() {
                         aria-pressed={on}
                         onClick={() => setBrowseGroupId(item.id)}
                       >
+                        <IndicatorGroupIcon groupId={item.id} />
                         {item.label}
                       </button>
                     );
