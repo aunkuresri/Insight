@@ -371,9 +371,9 @@ export async function addFieldToWebMapLayers(input: AddLayerFieldInput): Promise
 
       // A stale client-side layer.fields list can say the field is missing even
       // though the hosted service already has it. ArcGIS is authoritative here:
-      // treat its duplicate-field response as an idempotent success so CSV
-      // application can continue instead of aborting on a partial schema update.
-      if (/already exists/i.test(msg)) {
+      // treat duplicate/collision responses as idempotent skips so an existing
+      // field on one Boundary layer does not abort creation of other CSV fields.
+      if (/already exists|field name collision found|duplicate field|field.{0,40}collision/i.test(msg)) {
         skipped += 1;
         try {
           const fields = (layer as { fields?: Array<Record<string, unknown>> }).fields;
