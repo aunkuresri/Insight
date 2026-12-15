@@ -135,9 +135,9 @@ function isNumericCsvColumn(table: CsvTable, header: string): boolean {
 }
 
 /**
- * Create missing numeric CSV columns and their scale companions on the map's
- * hosted feature layers. Existing fields still require the usual UI selection;
- * only genuinely new numeric headers are automatically added to this update.
+ * Ensure numeric CSV columns and their scale companions exist on Boundary
+ * layers, and include them in this CSV update even when a previous attempt
+ * already created the field but failed to populate its values.
  */
 async function createMissingCsvIndicatorFields(options: {
   table: CsvTable;
@@ -147,6 +147,7 @@ async function createMissingCsvIndicatorFields(options: {
   const schemaNames = new Set(boundarySchema.map((f) => f.name.toLowerCase()));
   const schemaAliases = new Set(boundarySchema.map((f) => (f.alias || "").toLowerCase()));
   const candidates: Array<{ id: string; label: string; header: string }> = [];
+  const prepared: Array<{ id: string; label: string }> = [];
   const seenNames = new Map<string, string>();
 
   for (const header of table.headers) {
@@ -164,13 +165,14 @@ async function createMissingCsvIndicatorFields(options: {
     seenNames.set(lower, header);
     const rawExists = schemaNames.has(lower) || schemaAliases.has(header.toLowerCase());
     const scaleExists = schemaNames.has(`${lower}_s100`);
-    // Ensure the companion field exists even if a prior partial schema update
-    // created the raw indicator but failed before adding its scale field.
+    // Existing fields must also be selected for this update. A previous run
+    // may have created the schema field but failed before writing any values.
+    prepared.push({ id, label: header.trim() });
+    // Ensure the companion exists even after a partial schema-only creation.
     if (rawExists && scaleExists) continue;
     candidates.push({ id, label: header.trim(), header });
   }
 
-  const created: Array<{ id: string; label: string }> = [];
   for (const candidate of candidates) {
     const rawResult = await addFieldToWebMapLayers({
       name: candidate.id,
@@ -192,9 +194,9 @@ async function createMissingCsvIndicatorFields(options: {
     if (scaleResult.failed.length) {
       throw new Error(`Created "${candidate.id}", but could not create its ${scaleId} scale field on Boundary layers. ${scaleResult.message}`);
     }
-    created.push({ id: candidate.id, label: candidate.label });
   }
-  return created;
+  // Return every eligible numeric CSV field, not just fields created this run.
+  return prepared;
 }
 
 /**
