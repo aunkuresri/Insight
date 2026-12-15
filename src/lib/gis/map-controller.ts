@@ -633,7 +633,18 @@ export class MapController {
     }
     if (!updates.length) return { updated: 0 };
 
-    const result = await layer.applyEdits({ updateFeatures: updates });
+    // ArcGIS FeatureLayer.applyEdits expects Graphic instances, not plain
+    // { attributes } objects. Passing plain objects causes the SDK to throw
+    // "e.toJSON is not a function" before the request reaches the service.
+    const GraphicMod = await import("@arcgis/core/Graphic.js");
+    const Graphic = GraphicMod.default as unknown as new (props: unknown) => {
+      attributes: Record<string, unknown>;
+      toJSON: () => unknown;
+    };
+    const updateGraphics = updates.map((feature) => new Graphic({
+      attributes: { ...feature.attributes },
+    }));
+    const result = await layer.applyEdits({ updateFeatures: updateGraphics });
     const featureResults = result.updateFeatureResults ?? [];
     const failures = featureResults.filter((item) => item.error);
     if (failures.length) {
