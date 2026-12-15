@@ -656,9 +656,13 @@ export class MapController {
       throw new Error(`${failures.length} of ${updates.length} feature edits failed: ${message}`);
     }
 
-    // ArcGIS normally returns one result per update. Use successful result count
-    // when supplied; otherwise preserve compatibility with services omitting it.
-    return { updated: featureResults.length || updates.length };
+    // Do not report the requested edit count as success when ArcGIS returns no
+    // per-feature results. That can falsely say values were saved when the
+    // hosted service did not confirm any updates.
+    if (!featureResults.length) {
+      throw new Error("ArcGIS returned no per-feature edit results; the hosted-layer update could not be confirmed.");
+    }
+    return { updated: featureResults.length };
   }
 
   /** Subscribe to completed main-map filter applications. */
