@@ -1,4 +1,6 @@
 import { formatNumber } from "@/lib/utils";
+import { INDICATOR_GROUPS } from "@/config/indicators";
+import { IndicatorGroupIcon } from "@/components/indicator-group-icon";
 import { useAppStore } from "@/store/app-store";
 
 export function KpiStrip() {
@@ -9,7 +11,9 @@ export function KpiStrip() {
     <div className="kpi-grid">
       {kpis.map((kpi) => (
         <article key={kpi.id} className="kpi-card">
-          <p>{kpi.label}</p>
+          <p>{INDICATOR_GROUPS.some((group) => group.fields.some((field) => field.id === kpi.id)) ? (
+            <IndicatorGroupIcon groupId={INDICATOR_GROUPS.find((group) => group.fields.some((field) => field.id === kpi.id))!.id} />
+          ) : null} {kpi.label}</p>
           <strong className="tabular-nums">{loading && kpi.value == null ? "…" : formatNumber(kpi.value)}</strong>
         </article>
       ))}
