@@ -7,6 +7,7 @@ import {
 import { LAYER_GROUPS, type LayerGroupId } from "@/config/layers";
 import { ColorSchemePicker } from "@/components/symbology/color-scheme-picker";
 import { describeMethod, useAppStore } from "@/store/app-store";
+import { IndicatorGroupIcon } from "@/components/indicator-group-icon";
 
 declare global {
   interface Window {
@@ -170,6 +171,7 @@ export function SymbologyPanel() {
                   className={on ? "chip chip-active" : "chip"}
                   onClick={() => setBrowseGroup(item.id)}
                 >
+                  <IndicatorGroupIcon groupId={item.id} />
                   {item.label}
                 </button>
               );
