@@ -42,7 +42,6 @@ export const INDICATOR_GROUPS: IndicatorGroup[] = [
       { id: "hindu_population", label: "Hindu Population" },
       { id: "other_religion_population", label: "Other Religion Population" },
       { id: "total_population", label: "Total Population (Alternative Field)" },
-      { id: "pop", label: "Population (POP)" },
       { id: "married_women_15_49", label: "Married Women Aged 15–49" },
       { id: "sex_ratio", label: "Sex Ratio" },
       { id: "married_women_rate", label: "Married Women Rate" },
